@@ -187,6 +187,33 @@ an explicitly requested cleanup can finish remaining paths through the same API.
 There is no permanent one-shot disposal claim, automatic retry, provider action,
 background retention runner or global task-directory sweep.
 
+## Execution-host affinity (foundation)
+
+New tasks freeze an `executionHost` descriptor containing a version, display/routing
+ID and SHA256 of the execution machine's `/etc/machine-id`. The optional runtime
+`executionHostId` gives that host a stable operator name; otherwise its hostname
+is used. This is distinct from the model provider/backend and is not an endpoint,
+credential or cryptographic host authentication mechanism. SSH must independently
+verify host keys; cloned machine IDs must not be used for separate execution hosts.
+
+Trusted host adapters reject foreign-machine tasks before launching, interpreting
+cgroup/boot evidence, revising, reviewing or deleting them. The machine check is
+outside worker/check namespaces, which need not expose the host machine-id.
+Same-machine renaming without an explicit runtime name preserves access; changing
+an explicitly configured host ID blocks reuse pending operator investigation.
+Existing tasks without the descriptor retain their old local-only behaviour;
+installation neither relabels nor migrates them. Do not copy legacy manifests to
+another host or infer that they have remote affinity protection.
+
+Keep related work on its original host/workspace to reuse source and caches.
+Unavailable hosts block work; they never authorize local fallback or replay.
+Results collected for local review are not a workspace migration.
+
+**Remote submission/transport is not implemented by this foundation.** All current
+tools still operate locally. See [the remote execution design](remote-execution.md)
+for the required protocol and remaining gates; an SSH environment launcher alone
+cannot implement it safely.
+
 ## Storage and deployment
 
 Source: `<repo>.worktrees/delegate-<initiator-label>-<UUID>`.
@@ -212,6 +239,14 @@ Materialize `launch.sh` with the trusted Bash/state/flock/node paths and runner
 execution; Pueue session groups separately have three slots. No extra daemon or
 watcher is started by loading this extension. Explicit publication/activation and
 fresh Pi sessions are required to deploy changes.
+
+An optional runtime `workerSlice` (for example `pi-delegates.slice`) explicitly
+places attempt scopes in the operator's aggregate user resource slice. The default
+omits `--slice`, preserving existing local scope placement. This is needed for
+remote resource accounting: containing only the queue daemon does not contain
+scopes subsequently launched through the user systemd manager. The operator must
+verify actual scope membership/limits after deployment; scope argv tests alone do
+not establish live containment. This does not move inference into that budget.
 
 Installing this version does not rewrite or delete historical v1 manifests,
 claims, archives, sessions or existing enrollment records. Old immutable workers

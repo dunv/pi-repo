@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { prepare, save, json, writeTask, snapshot, writable } from '../core.mjs';
+import { prepare, prepareRevision, save, json, writeTask, snapshot, writable } from '../core.mjs';
 import { withTaskLock } from '../lock.mjs';
 import { scopeName, recordContainment, assertStopped, assertContained } from '../containment.mjs';
 import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace } from '../workspace.mjs';
@@ -120,6 +120,21 @@ test('queued/running/paused/unknown jobs, uncertain admissions, backend failures
   });
 });
 
+test('foreign-host workspaces block loading, revision, observation, launch and cleanup before local evidence', () => fixture(async f => {
+  const foreign = { ...f.task, executionHost: { ...f.task.executionHost,
+    machineIdSha256: f.task.executionHost.machineIdSha256 === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64) } };
+  await writeTask(foreign);
+  const neverObserve = async () => { throw new Error('must not query local backend for foreign task'); };
+  await assert.rejects(loadWorkspace(f.runtime, f.task.id), /execution host/);
+  await assert.rejects(assertWorkspaceIdle(foreign, f.runtime, neverObserve), /execution host/);
+  await assert.rejects(prepareRevision(foreign, {}, f.runtime), /execution host/);
+  const runtimeFile = join(f.dir, 'runtime.json'); await writeFile(runtimeFile, JSON.stringify(f.runtime));
+  await assert.rejects(scopedRun(runtimeFile, f.task.id), /execution host/);
+  await assert.rejects(cleanupWorkspace(f.runtime, f.input, f.who, neverObserve), /execution host/);
+  assert.equal(await present(f.task.worktree), true);
+  assert.equal((await json(join(f.task.directory, 'task.json'))).closing, undefined);
+}));
+
 test('kernel task lock prevents cleanup racing a worker/check, without scanning unrelated processes', () => fixture(async f => {
   await withTaskLock(f.runtime, f.task.id, true, async () => {
     await assert.rejects(f.clean(), /busy/);
@@ -223,6 +238,22 @@ test('real user scope and task locks cover a fake worker until it exits; cleanup
     assert.equal((await f.clean()).archived, false);
   }));
 
+test('worker scopes explicitly enter the configured resource slice; malformed slice names block launch', () => fixture(async f => {
+  const captured = join(f.dir, 'scope-args.json'), systemdRun = join(f.dir, 'systemd-run');
+  await writeFile(systemdRun, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(captured)}, JSON.stringify(process.argv.slice(2)));\n`, { mode: 0o700 });
+  const runtimePath = join(f.dir, 'runtime.json');
+  await writeFile(runtimePath, JSON.stringify({ ...f.runtime, workerSlice: 'pi-delegates.slice', systemdRun }));
+  assert.equal(await scopedRun(runtimePath, f.task.id), 0);
+  const args = JSON.parse(await readFile(captured, 'utf8'));
+  assert.equal(args[args.indexOf('--slice') + 1], 'pi-delegates.slice');
+  assert.ok(args.indexOf('--slice') < args.indexOf('--'));
+  assert.equal(await present(join(f.task.directory, 'started.json')), false, 'fake scope launcher must not execute a model');
+  for (const workerSlice of ['../foreign.slice', '--slice=foreign.slice', 'foreign.service', '', 42]) {
+    await writeFile(runtimePath, JSON.stringify({ ...f.runtime, workerSlice, systemdRun }));
+    await assert.rejects(scopedRun(runtimePath, f.task.id), /Invalid delegate worker slice/);
+  }
+}));
+
 test('Pueue exposes only UUID references, and malformed/contradictory complete snapshots fail closed', () => {
   const id = randomUUID(), row = { id: 1, created_at: '2026-11-01T00:00:00Z', label: null, command: `launcher runtime ${id} SECRET`, status: { Running: {} } };
   const result = project(JSON.stringify({ tasks: { 1: row } }), id);
@@ -270,6 +301,9 @@ test('real Pi API: six tools, orphan review/follow-up, current checks, stale/unc
     assert.deepEqual([...h.tools.keys()].sort(), ['delegate_cleanup', 'delegate_environments', 'delegate_models', 'delegate_review', 'delegate_revise', 'delegate_task']);
     const review = JSON.parse((await h.invoke('delegate_review', { task: f.task.id })).content[0].text);
     assert.equal(review.status.phase, 'ABSENT'); assert.equal(review.accepted, false); assert.deepEqual(review.missingChecks, []);
+    assert.deepEqual(review.executionHost, f.task.executionHost);
+    const discovery = JSON.parse((await h.invoke('delegate_environments', {})).content[0].text);
+    assert.deepEqual(discovery.executionHost, f.task.executionHost);
     assert.match(await readFile(review.trackedPatch, 'utf8'), /worker change/); assert.equal(review.cleanup.tool, 'delegate_cleanup');
     const theme = { fg: (_color, text) => text, bold: text => text };
     const rendered = h.tools.get('delegate_review').renderResult({ content: [{ type: 'text', text: JSON.stringify(review) }] }, { expanded: true }, theme).render(120).join('\n');
@@ -277,6 +311,7 @@ test('real Pi API: six tools, orphan review/follow-up, current checks, stale/unc
     const input = { task: f.task.id, expectedNonce: f.task.nonce, expectedFingerprint: review.fingerprint, model: 'fixture/model', thinking: 'low', brief: 'Explicit follow-up, not automatic recovery.' };
     const revised = JSON.parse((await h.invoke('delegate_revise', input)).content[0].text);
     assert.equal(revised.worktree, f.task.worktree); assert.ok(revised.attempt);
+    assert.deepEqual(revised.executionHost, f.task.executionHost);
     await assert.rejects(h.invoke('delegate_revise', input), /nonce changed/); assert.equal(h.submissions(), 1);
     assert.equal((await readdir(f.task.directory)).some(name => /reconcil|revision-after|finaliz|retire/.test(name)), false);
     const current = await json(join(f.task.directory, 'task.json'));

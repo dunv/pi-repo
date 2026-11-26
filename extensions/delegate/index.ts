@@ -10,6 +10,7 @@ import { configuration } from "../pueue/backend.ts";
 import { literal, toolPresentation } from "../pueue/tool-presentation.ts";
 import { ENTRY, prepare, prepareRevision, attemptDirectory, runtimeFrom, json, privateJSON, save, writeTask, snapshot, sourceSnapshot, git, tail } from "./core.mjs";
 import { withTaskLock } from "./lock.mjs";
+import { currentExecutionHost } from "./execution-host.mjs";
 import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace, configuredObserver } from "./workspace.mjs";
 
 const response = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: undefined });
@@ -69,7 +70,7 @@ export default function (pi: ExtensionAPI) {
       await writeTask({ ...task, nonce: state.nonce });
       guard(start, signal);
       pi.appendEntry(ENTRY, { ...task, nonce: state.nonce });
-      return response({ task: task.id, attempt: task.attempt, ...state, environment: task.execution ?? null, route: task.route, backend: task.backend ?? "pi", model: task.model, thinking: task.thinking,
+      return response({ task: task.id, attempt: task.attempt, executionHost: task.executionHost ?? null, ...state, environment: task.execution ?? null, route: task.route, backend: task.backend ?? "pi", model: task.model, thinking: task.thinking,
         worktree: task.worktree, artifacts: attemptDirectory(task, task.attempt), baseline: { base: task.base, sourceHead: task.sourceHead, sourceFingerprint: task.sourceFingerprint } });
     } catch {
       throw new Error(`Workspace ${task.id} retained at ${task.directory}. Submission may be UNKNOWN; inspect current jobs. Never resubmit automatically.`);
@@ -108,7 +109,7 @@ export default function (pi: ExtensionAPI) {
     async execute() {
       const config = await runtimeFrom(process.env.PI_DELEGATE_RUNTIME), entries = environments(config);
       if (!entries) throw new Error("Activate a supported environment contract runtime; no fallback");
-      return response({ interfaceVersion: config.environmentProtocol, environments: entries, readinessVerified: false });
+      return response({ interfaceVersion: config.environmentProtocol, executionHost: await currentExecutionHost(config), environments: entries, readinessVerified: false });
     },
   });
   pi.registerTool({
@@ -182,7 +183,7 @@ export default function (pi: ExtensionAPI) {
         const names = await readdir(config.state).catch((error: any) => { if (error.code === "ENOENT") return []; throw error; });
         for (const id of names.filter((name: string) => /^[a-f0-9-]{36}$/.test(name))) {
           const task = await privateJSON(join(config.state, id, "task.json")).catch(() => null);
-          if (task?.version === 2) rows.push({ task: id, environment: task.execution ?? null, attempt: task.attempt, nonce: task.nonce, model: task.model, thinking: task.thinking, worktree: task.worktree, artifacts: task.directory });
+          if (task?.version === 2) rows.push({ task: id, environment: task.execution ?? null, attempt: task.attempt, nonce: task.nonce, model: task.model, thinking: task.thinking, executionHost: task.executionHost ?? null, worktree: task.worktree, artifacts: task.directory });
         }
         return response(rows);
       }
@@ -204,7 +205,7 @@ export default function (pi: ExtensionAPI) {
         const current = await observe(task.id), status = current.tasks.find((row: any) => row.label === `pi:${task.namespace}:${task.nonce}`);
         guard(start, signal);
         if (input.openDiff) await ctx.executeTool("worktree_panel_target", { path: task.worktree, base: task.base }, { signal });
-        return response({ task: task.id, attempt: task.attempt, environment: task.execution ?? null, route: task.route, backend: task.backend ?? "pi", status: { nonce: task.nonce, phase: status?.phase ?? "ABSENT", id: status?.id, exitCode: status?.exitCode },
+        return response({ task: task.id, attempt: task.attempt, executionHost: task.executionHost ?? null, environment: task.execution ?? null, route: task.route, backend: task.backend ?? "pi", status: { nonce: task.nonce, phase: status?.phase ?? "ABSENT", id: status?.id, exitCode: status?.exitCode },
           worker, fingerprint, trackedPatch, untracked, checks, report, sourceState, baseline: { base: task.base, sourceHead: task.sourceHead, sourceFingerprint: task.sourceFingerprint },
           worktree: task.worktree, reviewRequired: true, reviewer: "main-agent", accepted: false,
           cleanup: { tool: "delegate_cleanup", task: task.id, instruction: "After review and applying/discarding the result, keep needed data in the main session and remove this disposable workspace. No archive will be made." },

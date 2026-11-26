@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, realpath, lstat, readlink, open, rm, rename } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { repositoryIdentity } from './repository.mjs';
+import { currentExecutionHost, assertExecutionHost, validateExecutionHostId } from './execution-host.mjs';
 import { environments, selectEnvironment, assertTaskEnvironment, assertTool, validateEnvironmentRoute } from './environments.mjs';
 import { seal, validatePolicy, validatePrepared } from './prepared.mjs';
 
@@ -51,6 +52,9 @@ export async function privateDir(path) {
 export async function runtimeFrom(path) {
   if (!path || !isAbsolute(path)) throw new Error('PI_DELEGATE_RUNTIME must name an absolute runtime JSON file');
   const runtime = await json(path);
+  if (runtime.executionHostId !== undefined) validateExecutionHostId(runtime.executionHostId);
+  if (runtime.workerSlice !== undefined && (typeof runtime.workerSlice !== 'string'
+    || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*\.slice$/.test(runtime.workerSlice))) throw new Error('Invalid delegate worker slice');
   for (const key of ['git', 'node', 'pi', 'flock', 'ssh', 'home', 'state', 'launcher']) {
     if (typeof runtime[key] !== 'string' || !isAbsolute(runtime[key])) throw new Error(`Invalid delegate runtime: ${key}`);
   }
@@ -178,6 +182,7 @@ async function captureTree(repo, runtime, directory) {
 export async function prepare(input, runtime, owner) {
   validateInput(input);
   const backend = workerBackend(input, runtime);
+  const executionHost = await currentExecutionHost(runtime);
   const execution = selectEnvironment({ ...input, backend }, runtime);
   await validatePolicy(execution);
   const verification = execution && !execution.capabilities.checks ? undefined : verificationProfile(runtime.profiles?.[input.profile]);
@@ -204,7 +209,7 @@ export async function prepare(input, runtime, owner) {
   const base = tree === headTree ? sourceHead : (await git(runtime, repo,
     ['-c', 'commit.gpgSign=false', 'commit-tree', tree, '-p', sourceHead, '-m', 'Pi delegate source snapshot'],
     { GIT_AUTHOR_NAME: 'Pi delegate', GIT_AUTHOR_EMAIL: 'delegate@localhost', GIT_COMMITTER_NAME: 'Pi delegate', GIT_COMMITTER_EMAIL: 'delegate@localhost' })).trim();
-  const task = { version: 2, id, owner, namespace: input.namespace ?? null, repository: repository ?? await repositoryIdentity(repo, runtime), initiatorLabel: label, repo, base, sourceHead, sourceFingerprint, sourceTree: tree, branch: `delegate/${id}`, worktree: join(worktrees, `delegate-${label}-${id}`),
+  const task = { version: 2, id, owner, executionHost, namespace: input.namespace ?? null, repository: repository ?? await repositoryIdentity(repo, runtime), initiatorLabel: label, repo, base, sourceHead, sourceFingerprint, sourceTree: tree, branch: `delegate/${id}`, worktree: join(worktrees, `delegate-${label}-${id}`),
     directory, backend, route: input.route ?? null, model: input.model, thinking: input.thinking,
     ...(execution ? { environment: execution.id, execution } : {}), profile: input.profile, verification, checks: input.checks };
   // Persist intent before worktree creation. Failures retain evidence; never auto-remove/retry.
@@ -230,6 +235,7 @@ export function attemptDirectory(task, attempt) {
   return join(task.directory, 'revisions', attempt);
 }
 export async function prepareRevision(task, input, runtime) {
+  await assertExecutionHost(task, runtime);
   if (runtime.revisionProtocol !== 1) throw new Error('Revision launcher unavailable: activate the updated runtime and restart Pi first');
   const backend = workerBackend({ ...input, backend: input.backend ?? task.backend }, runtime);
   await assertOpen(task);

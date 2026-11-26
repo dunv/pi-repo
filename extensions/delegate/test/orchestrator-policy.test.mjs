@@ -96,6 +96,14 @@ test('brief template distinguishes worker rules, referenced guidance and invoker
   }
 });
 
+test('execution locality is distinct from model routing and retains worktree affinity', () => {
+  for (const text of ["worktree's execution host", 'distinct from its model/backend',
+    'Query/review/cleanup target that host', 'never local fallback or replay',
+    'Migration requires explicit approval', 'local result review is not migration']) {
+    assert.ok(policy.includes(text), `missing execution locality principle: ${text}`);
+  }
+});
+
 test('structured brief guidance keeps brief text free-form alongside explicit environment selection', async () => {
   const loaded = await loadExtensions([extension], process.cwd());
   assert.deepEqual(loaded.errors, []);

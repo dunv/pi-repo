@@ -6,6 +6,7 @@ import { join, dirname, basename, isAbsolute } from 'node:path';
 import { Backend, configuration } from '../pueue/backend.ts';
 import { privateJSON, git, digest, writeTask } from './core.mjs';
 import { assertStopped } from './containment.mjs';
+import { assertExecutionHost } from './execution-host.mjs';
 import { repositoryIdentity, assertNoPayloadMounts } from './repository.mjs';
 import { withTaskLock } from './lock.mjs';
 
@@ -36,6 +37,7 @@ export async function loadWorkspace(runtime, id, allowClosing = false) {
   // Old immutable lifecycle records are not migrated or purged by installing a
   // new extension. Legacy files can still be inspected/reused in the foreground.
   if (task.version !== 2) throw new Error('Legacy task is not a disposable workspace; inspect/reuse its files directly. No records were changed');
+  await assertExecutionHost(task, runtime);
   if (task.id !== id || task.directory !== root || !uuid.test(task.namespace)
     || !isAbsolute(task.repo ?? '') || task.branch !== `delegate/${id}`
     || dirname(task.worktree ?? '') !== task.repo + '.worktrees' || !basename(task.worktree).endsWith(id)
@@ -55,6 +57,7 @@ async function attempts(task) {
   return rows;
 }
 export async function assertWorkspaceIdle(task, runtime, observe, stopped = assertStopped) {
+  await assertExecutionHost(task, runtime);
   const snapshot = await observe(task.id);
   if (snapshot?.namespace !== task.namespace || !Array.isArray(snapshot.tasks)) throw new Error('Complete current task backend unavailable');
   const rows = await attempts(task), nonces = new Set();

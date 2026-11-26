@@ -3,6 +3,7 @@
 import { readFile, lstat, realpath } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { attemptDirectory, json, save } from './core.mjs';
+import { assertExecutionHost } from './execution-host.mjs';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const root = '/sys/fs/cgroup';
@@ -23,6 +24,7 @@ async function current(fs) {
   return rows[0].slice(3);
 }
 export async function recordContainment(task, attempt, fs = io) {
+  await assertExecutionHost(task);
   const scope = scopeName(task.id, attempt), cgroup = await current(fs);
   if (!validPath(cgroup, scope)) throw new Error('Worker is not in its dedicated attempt scope');
   const path = root + cgroup;
@@ -48,6 +50,7 @@ async function evidenceFor(task, attempt) {
   return evidence;
 }
 export async function assertContained(task, attempt, fs = io) {
+  await assertExecutionHost(task);
   const evidence = await evidenceFor(task, attempt);
   if (await current(fs) !== evidence.cgroup || (await fs.readFile(boot, 'utf8')).trim() !== evidence.bootId) {
     throw new Error('Worker containment changed');
@@ -56,6 +59,7 @@ export async function assertContained(task, attempt, fs = io) {
   if (stat.ino !== evidence.inode || stat.dev !== evidence.device) throw new Error('Worker cgroup was replaced');
 }
 export async function assertStopped(task, attempt = task.attempt, fs = io) {
+  await assertExecutionHost(task);
   const evidence = await evidenceFor(task, attempt);
   const currentBoot = (await fs.readFile(boot, 'utf8')).trim();
   if (!uuid.test(currentBoot)) throw new Error('Current boot identity unavailable');

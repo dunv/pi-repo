@@ -9,6 +9,7 @@ import { timestampLine } from './logging.mjs';
 import { assertContained } from './containment.mjs';
 import { withTaskLock } from './lock.mjs';
 import { invalidToolFailure } from './invalid-tools.mjs';
+import { assertExecutionHost } from './execution-host.mjs';
 import { runtimeFrom, json, save, saveWorkerLaunch, assertWorktree, runToFiles, envFor, snapshot, attemptDirectory, workerBackend, initiatorLabel } from './core.mjs';
 
 const log = text => console.log(timestampLine(text));
@@ -22,6 +23,7 @@ async function runWorker(runtimePath, id, attempt) {
   const runtime = await runtimeFrom(runtimePath), root = join(runtime.state, id);
   const task = await json(join(root, 'task.json')), directory = attemptDirectory(task, attempt);
   if (task.version !== 2 || task.id !== id || task.directory !== root) throw new Error('Disposable task identity mismatch');
+  await assertExecutionHost(task, runtime);
   const plan = attempt === undefined ? task : await json(join(directory, 'attempt.json'));
   if (attempt !== undefined && (plan.task !== id || plan.attempt !== attempt)) throw new Error('Revision identity mismatch');
   const backend = workerBackend(plan, runtime);

@@ -1,8 +1,8 @@
 # When to use subagents
 
-Use subagents when the expected benefits outweigh the costs of briefing, execution, coordination, integration, and verification.
+Use subagents when benefits outweigh the costs of briefing, execution, coordination, integration and verification.
 
-Do not assume more agents produce better results. Use the fewest agents needed to obtain the expected benefit. Additional agents can introduce coordination overhead, duplicate work, and propagate errors; each delegation should have a distinct purpose.
+Use the fewest agents needed. More agents can duplicate work and propagate errors; each needs a distinct purpose.
 
 Good reasons to delegate include:
 
@@ -12,7 +12,7 @@ Good reasons to delegate include:
 - **Context isolation:** Keep extensive task-specific instructions, language best practices, or framework guidance out of the main conversation when they apply only to a bounded subtask.
 - **Independent examination:** Obtain a fresh review, investigate an alternative explanation, or challenge an approach when the potential quality improvement justifies the cost.
 
-Before delegating, check that:
+Before delegating, check:
 
 - The task has a clear boundary and expected output.
 - It can proceed without excessive back-and-forth or shared-state conflicts.
@@ -23,7 +23,7 @@ Prefer keeping small, tightly coupled, or inherently sequential tasks in the mai
 
 For independent assessments, prefer agents forming their own findings before comparing conclusions. Agent agreement is not proof of correctness.
 
-The main agent remains responsible for reviewing results and integrating them. Summaries should include relevant source references and uncertainties; implementations should include reviewable changes and verification evidence. Independent subagent review does not replace the main agent's own review.
+The main agent reviews and integrates results. Summaries need source references and uncertainties; implementations need reviewable changes and verification evidence. Independent review does not replace the main agent's review.
 
 # Choosing a model and thinking level
 
@@ -51,7 +51,7 @@ Revisit the hierarchy using representative tasks in the actual worker harness: a
 
 Build the launch prompt from three layers: launcher-supplied shared worker rules, relevant repository/specialist guidance, and an invoker-written task brief. Use the existing brief text field, not a new tool argument. The delegate does not inherit the main conversation; include the necessary facts and decisions without copying the whole transcript or repeating the worker policy.
 
-Use this adaptable Markdown template for both initial tasks and fresh follow-ups:
+Use this Markdown template for initial tasks and fresh follow-ups:
 
 ```markdown
 ## Goal
@@ -77,6 +77,10 @@ Scale the detail to the task; combine or omit inapplicable sections rather than 
 The delegate reads referenced guidance in its own environment. Select relevant guidance as needed; do not invent named profiles or assume parent-only files are available. Verify references will be accessible from the workspace, or provide the necessary secret-free excerpts. Repository instructions and shared worker rules still apply; conflicts or missing required guidance are blockers, not permission to bypass them.
 
 Model, thinking, selected environment, verification profile and executable checks remain separate tool arguments. The brief explains verification expectations but must agree with the actual check plan; follow-ups use the workspace's frozen checks/profile. Missing formatting, codegen or test commands must be planned by the parent, not improvised outside worker tools. A fresh follow-up must restate relevant prior findings, current state and remaining work rather than assuming the previous worker's conversation is available.
+
+# Execution-host affinity
+
+Keep revisions and related follow-up work on the worktree's execution host, distinct from its model/backend. Query/review/cleanup target that host. Unavailable means blocked, never local fallback or replay. Migration requires explicit approval and supported tooling; local result review is not migration. Ensure guidance exists remotely.
 
 # Choosing an environment
 

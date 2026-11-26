@@ -8,6 +8,7 @@ import { recordContainment, scopeName } from './containment.mjs';
 import { run } from './run.mjs';
 import { timestampLine } from './logging.mjs';
 import { withTaskLock } from './lock.mjs';
+import { assertExecutionHost } from './execution-host.mjs';
 
 export async function scopedRun(runtimePath, id, attempt, inside = false) {
   const runtime = await runtimeFrom(runtimePath);
@@ -18,6 +19,7 @@ async function runScope(runtimePath, id, attempt, inside) {
   if (runtime.containmentProtocol !== 1 || !isAbsolute(runtime.systemdRun ?? '')) throw new Error('Attempt scope runtime unavailable');
   const directory = join(runtime.state, id), task = await json(join(directory, 'task.json'));
   if (task.version !== 2 || task.id !== id || task.directory !== directory) throw new Error('Disposable scope task identity mismatch');
+  await assertExecutionHost(task, runtime);
   await assertOpen(task);
   attemptDirectory(task, attempt); // Validate before invoking systemd.
   if (inside) {
@@ -26,7 +28,8 @@ async function runScope(runtimePath, id, attempt, inside) {
   }
   // These are derived local bus paths, not inherited tokens or agent sockets.
   const userRuntime = `/run/user/${process.getuid()}`;
-  const args = ['--user', '--scope', '--quiet', '--collect', '--unit', unit, '--', runtime.node,
+  const args = ['--user', '--scope', '--quiet', '--collect', '--unit', unit,
+    ...(runtime.workerSlice === undefined ? [] : ['--slice', runtime.workerSlice]), '--', runtime.node,
     join(dirname(fileURLToPath(import.meta.url)), 'scope.mjs'), '--inside', runtimePath, id,
     ...(attempt === undefined ? [] : [attempt])];
   return new Promise((resolve, reject) => {

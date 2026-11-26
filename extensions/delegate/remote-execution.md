@@ -1,0 +1,156 @@
+# Remote delegate execution: staged design
+
+Status: **design plus local host-affinity foundation, not an available remote
+transport**. Updating Pi/Claude or installing Pueue alone does not enable remote
+delegation. Do not expose a remote choice in tools until its entire lifecycle is
+implemented and tested. Existing environments and local tasks remain unchanged.
+
+## Goal and deployment boundary
+
+Keep the main Pi session, review UI and explicit integration on the developer
+machine. Run delegated source inspection, edits and eventually checks on gmkEvoX2.
+Inference location is independent: local-model inference already uses its Ollama.
+A remote hosted-model worker must still preserve the configured backend/model and
+effort; moving execution must never switch provider, route or isolation contract.
+
+A dedicated immutable runtime and Pueue 4.0.4 instance on gmkEvoX2 must not share
+mutable control state with the existing unauthenticated pi-remote chat service.
+Only authenticated SSH with verified host keys carries control requests. No new
+public TCP control service or forwarded SSH agent is needed. SSH credentials are
+for the trusted controller only, never mounted into workers/checks. Provision
+remote model authentication independently; don't copy canonical refresh tokens as
+part of source transfer or task records. Preserve access-only leases where used.
+
+Proposed aggregate worker budget: CPUQuota=1600% (not pinned/reserved cores),
+MemoryHigh=48 GiB, MemoryMax=64 GiB, initially two workers and one heavy check.
+The hard memory ceiling can kill work; report the actual outcome, never retry.
+All worker/check scopes must belong to the budgeted slice: putting only Pueue in
+that slice is insufficient because a user systemd scope can otherwise escape it.
+Inference and unrelated CI remain outside this budget and compete for host RAM.
+The budget is not a reservation for Ollama or a guarantee against host pressure.
+
+## Three identities, no pathname-based routing
+
+1. Execution host: operator ID plus machine identity, authenticated by SSH host
+   keys and a capability handshake. It is not the model provider/backend.
+2. Task/attempt: globally unique UUIDs, fixed before any mutating request.
+3. Source: originating HEAD, frozen baseline tree, source fingerprint, and current
+   result fingerprint. A machine identity does not substitute for source checks.
+
+New local manifests already freeze `executionHost`. A remote manifest must be
+created on the execution host, not by pretending the developer machine's local
+repository identity describes a remote clone. Keep origin provenance separately
+from remote repository/worktree inode/device identity and prepared-check approval.
+Host affinity is fixed across revisions, status, collection and cleanup. Related
+follow-up work should use the retained host/workspace. Unavailable means blocked,
+not absent, stopped or eligible for local fallback. Migration is an explicitly
+approved future operation, not a side effect of fetching a patch. Legacy tasks
+without affinity metadata must never be exported as remote tasks.
+
+## Split controller and execution-host adapters
+
+Extract reusable task lifecycle operations from `index.ts` before adding remote
+dispatch. The UI extension and remote runner should call the same validated
+operations; do not duplicate cleanup/admission rules in an SSH wrapper.
+
+Keep these host-local and invoke them ON the execution host:
+
+- kernel task locks and one-shot worker claims;
+- Pueue admission, exact namespace/nonce status, and logs;
+- cgroup scope/boot/liveness evidence and current-attempt fencing;
+- repository registration/inode checks, protected-input checks and cleanup;
+- environment policy, exact executable/argv and prepared dependency validation.
+
+V2 environment launchers are not a transport extension point: their contract
+preserves the current scope and local frozen paths. SSH changes both. Remote
+execution needs a higher-level dispatch boundary above task preparation and
+supervision, not an SSH implementation of `environmentCommand`.
+
+## Proposed request lifecycle
+
+Use a fixed installed command with bounded, versioned JSON on stdin; command
+selection and SSH destination come from operator configuration, not task source.
+No shell-interpolated brief, arbitrary executable, token argv or free-form command.
+Version negotiation must fail closed before transferring source or admitting work.
+The remote descriptor advertises approved host, source pin/tool versions,
+environments, exact model/effort routes, check profiles and budget; it is not an
+assertion of live model readiness. Retained tasks keep their matching immutable
+runtime rather than silently upgrading under new policy.
+
+Operations to implement (names provisional):
+
+- `describe`: non-mutating descriptor and identity discovery.
+- `prepare`: accept an exact bounded source snapshot into a private task repository.
+- `submit`: explicit one-shot admission for a named task/attempt.
+- `status` / `log`: query durable remote evidence, bounded and projected.
+- `collect`: require idle backend, scope and task lock; export a stable result.
+- `revise`: require expected nonce, result fingerprint and frozen host/runtime.
+- `inspect` / `cleanup`: run all normal guards remotely; retain summary locally
+  before explicitly removing exact remote scratch. Local review mirrors have
+  separate narrow cleanup rules and never stand in for remote cleanup success.
+
+Persist submission intent BEFORE sending/admitting. If the reply is lost, query
+that attempt; do not repeat the workload request automatically. A durable admission
+claim must prevent a second worker even if two controllers submit concurrently.
+Pueue numeric IDs alone are not sufficient. Backend restoration, unavailable
+status, absent jobs and KILLED remain uncertain where current scope evidence or
+admission state is incomplete. No automatic takeover, retry or scope termination.
+An SSH exit (including zero) describes transport/controller execution, not worker
+success or absence of descendants. Disconnect must leave admitted work supervised
+remotely. A local proxy job must never be labelled as authoritative worker status.
+Callbacks/notifications are hints to query the remote authority; they cannot
+create completion proof. Reconnection uses status queries, not workload replay.
+
+## Source and result transfer invariants
+
+Preserve dirty-baseline semantics: inherited staged/unstaged edits and nonignored
+new files are baseline, not worker changes. Never send a user's Git config,
+remotes, credentials, hooks, alternates or unrelated history. Transfer only
+necessary commits/tree/blobs, verify object identities and sanitize private Git
+metadata. Do not invoke untrusted hooks, filters or flake evaluation on import.
+Existing unsupported-source checks remain (conflicts, sparse entries, submodules).
+All source must be appropriate for disclosure to the selected execution host.
+
+Use a bounded explicit file/object manifest rather than unrestricted archive
+extraction. Validate counts/bytes, duplicate names, relative paths, executable
+modes, symlinks, traversal, Git/agent control paths and every payload digest.
+Account for binary files, deletions, renames and all nonignored new files. Ignored
+build/cache outputs never become implicit source dependencies or result payloads.
+Snapshot-export limits must count the whole transferred payload, not just changed
+paths. External guidance needs an approved explicit transfer or secret-free brief.
+
+Collection runs under the task lock after proving current idle state and checks
+that source is stable before/after export. Bind report, patch, file manifest and
+check evidence to task/attempt/baseline/current fingerprint. Missing evidence stays
+missing; a successful export does not make failed checks pass or accept a report.
+
+Import into isolated local review storage, never automatically overwrite the main
+checkout. Validate every object/file before materialization and never follow an
+imported symlink to write elsewhere. A review mirror is not a runnable execution
+workspace and must not enter local cgroup/revision/cleanup validators. Local source
+drift is checked against origin provenance before explicit integration. Collection,
+worker exit zero and matching hashes are not review acceptance or merge authority.
+
+## Delivery gates
+
+1. Host-affinity foundation and independently reviewed protocol; disabled remote
+   Nix infrastructure and pinned tools. No remote delegation advertised.
+2. Extract shared lifecycle/admission API, structured runner, safe snapshot
+   transfer, persistent host/task handles and read-only remote review pilot.
+3. Writable implementation plus complete local result mirrors, revisions, explicit
+   integration and safe two-sided cleanup. Disconnect/unknown-state tests mandatory.
+4. Separately prepared/approved remote check profiles, same-host output reuse,
+   offline check namespaces and aggregate scope placement tests. Never reuse local
+   preparation approvals just because source hashes match.
+
+Required model-free tests include lost admission replies, duplicate concurrent
+submission, disconnect while queued/running, remote reboot/backend restoration,
+foreign-host scope evidence, altered pins/policy, stale revision fingerprints,
+malicious transfer paths/symlinks and binary/new/deleted files, source drift,
+failed/missing/current check evidence, active descendants blocking cleanup and
+all execution scopes sharing the resource slice. Then run an explicitly approved
+small live smoke test; never infer readiness from catalogue or Nix evaluation.
+
+Publication/pinning, host activation, authentication preparation and live worker
+execution remain separately authorized actions. Nothing here migrates old tasks,
+changes pi-remote, provisions SDKs, refreshes credentials or grants fallback.
