@@ -209,10 +209,11 @@ Keep related work on its original host/workspace to reuse source and caches.
 Unavailable hosts block work; they never authorize local fallback or replay.
 Results collected for local review are not a workspace migration.
 
-**Remote submission/transport is not implemented by this foundation.** All current
-tools still operate locally. See [the remote execution design](remote-execution.md)
-for the required protocol and remaining gates; an SSH environment launcher alone
-cannot implement it safely.
+**Remote execution is not available through tools.** A source-only
+[read-only host protocol pilot](host-protocol.md) implements describe/status/log
+and a fixed SSH client, without installing an endpoint or enabling submission.
+All current tools still operate locally. See [the remote execution design](remote-execution.md)
+for remaining gates; an SSH environment launcher alone cannot implement them safely.
 
 ## Storage and deployment
 

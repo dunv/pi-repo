@@ -5,7 +5,7 @@ import { watch } from 'node:fs';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, writeFile, readFile, mkdir, rm, readdir, symlink, lstat, truncate, chmod } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm, readdir, symlink, link, lstat, truncate, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -18,6 +18,7 @@ import { assertNoPayloadMounts } from '../repository.mjs';
 import { project } from '../../pueue/backend.ts';
 import { scopedRun } from '../scope.mjs';
 import { environmentFixture } from './environment-fixture.mjs';
+import { collectWorkspace } from '../lifecycle.mjs';
 
 const executable = name => execFileSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
 const git = executable('git'), flock = executable('flock');
@@ -292,7 +293,7 @@ async function host(f) {
 }
 
 test('real Pi API: six tools, orphan review/follow-up, current checks, stale/uncertain admission fencing and one-step cleanup', () => fixture(async f => {
-  await writeFile(join(f.task.directory, 'report.md'), 'Untrusted worker report');
+  await writeFile(join(f.task.directory, 'report.md'), 'Untrusted worker report', { mode: 0o600 });
   const fingerprint = await snapshot(f.task, f.runtime);
   await save(join(f.task.directory, 'result.json'), { code: 0, fingerprint });
   await save(join(f.task.directory, `check-0-${randomUUID()}.json`), { index: 0, passed: true, after: fingerprint });
@@ -328,6 +329,35 @@ test('real Pi API: six tools, orphan review/follow-up, current checks, stale/unc
     assert.equal(h.entries.at(-1).type, 'pi.delegate.cleaned.v2');
   } finally { h.close(); }
 }));
+
+test('shared collection retains the task lock through caller handoff and cancellation', () => fixture(async f => {
+  let handedOff = false;
+  const data = await collectWorkspace(f.runtime, f.task.id, { observe: f.observe, onCollected: async result => {
+    assert.equal(result.accepted, false);
+    await assert.rejects(withTaskLock(f.runtime, f.task.id, false, async () => {}), /busy/);
+    handedOff = true;
+  } });
+  assert.equal(handedOff, true); assert.equal(data.task, f.task.id);
+  await assert.rejects(collectWorkspace(f.runtime, f.task.id, { observe: f.observe, guard: () => { throw new Error('canceled'); },
+    onCollected: async () => assert.fail('canceled collection must not hand off') }), /canceled/);
+  await withTaskLock(f.runtime, f.task.id, false, async () => {});
+}));
+
+test('collection refuses linked artifacts without reading or overwriting external targets', async () => {
+  for (const name of ['result.json', `check-0-${randomUUID()}.json`, 'report.md', 'tracked.diff']) await fixture(async f => {
+    const external = join(f.dir, 'external-private');
+    await writeFile(external, '{"secret":"must remain private"}', { mode: 0o600 });
+    await symlink(external, join(f.task.directory, name));
+    await assert.rejects(collectWorkspace(f.runtime, f.task.id, { observe: f.observe }), /ELOOP|Unsafe/);
+    assert.equal(await readFile(external, 'utf8'), '{"secret":"must remain private"}');
+  });
+  await fixture(async f => {
+    const external = join(f.dir, 'external-private'); await writeFile(external, 'keep', { mode: 0o600 });
+    await link(external, join(f.task.directory, 'tracked.diff'));
+    await assert.rejects(collectWorkspace(f.runtime, f.task.id, { observe: f.observe }), /Unsafe tracked diff/);
+    assert.equal(await readFile(external, 'utf8'), 'keep');
+  });
+});
 
 test('real Pi cleanup needs no UI or confirmation, but inspection alone never removes data', async () => {
   for (const hasUI of [true, false]) await fixture(async f => {

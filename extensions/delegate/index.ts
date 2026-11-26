@@ -2,13 +2,13 @@ import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, Theme } from
 import { Type } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { join } from "node:path";
-import { readdir, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { catalogue, resolveSelection } from "./catalogue.mjs";
 import { environments } from "./environments.mjs";
 import { configuration } from "../pueue/backend.ts";
 import { literal, toolPresentation } from "../pueue/tool-presentation.ts";
-import { ENTRY, prepare, prepareRevision, attemptDirectory, runtimeFrom, json, privateJSON, save, writeTask, snapshot, sourceSnapshot, git, tail } from "./core.mjs";
+import { ENTRY, prepare, prepareRevision, attemptDirectory, runtimeFrom, save, writeTask } from "./core.mjs";
+import { listWorkspaces, collectWorkspace } from "./lifecycle.mjs";
 import { withTaskLock } from "./lock.mjs";
 import { currentExecutionHost } from "./execution-host.mjs";
 import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace, configuredObserver } from "./workspace.mjs";
@@ -179,38 +179,16 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, input, signal, _update, ctx) {
       const start = epoch, config = await runtime();
       if (!input.task) {
-        const rows = [];
-        const names = await readdir(config.state).catch((error: any) => { if (error.code === "ENOENT") return []; throw error; });
-        for (const id of names.filter((name: string) => /^[a-f0-9-]{36}$/.test(name))) {
-          const task = await privateJSON(join(config.state, id, "task.json")).catch(() => null);
-          if (task?.version === 2) rows.push({ task: id, environment: task.execution ?? null, attempt: task.attempt, nonce: task.nonce, model: task.model, thinking: task.thinking, executionHost: task.executionHost ?? null, worktree: task.worktree, artifacts: task.directory });
-        }
-        return response(rows);
+        return response(await listWorkspaces(config));
       }
-      return withTaskLock(config, input.task, false, async () => {
-        const task = await loadWorkspace(config, input.task), observe = configuredObserver();
-        await assertWorkspaceIdle(task, config, observe); guard(start, signal);
-        const fingerprint = await snapshot(task, config), directory = attemptDirectory(task, task.attempt), trackedPatch = join(directory, "tracked.diff");
-        await writeFile(trackedPatch, await git(config, task.worktree, ["diff", "--binary", "--no-ext-diff", "--no-textconv", task.base]), { mode: 0o600 });
-        const untracked = (await git(config, task.worktree, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean);
-        const checks: Array<{ index: number; passed: boolean; current: boolean; [key: string]: unknown }> = [];
-        for (const name of await readdir(directory)) if (/^check-\d+-[a-f0-9-]+\.json$/.test(name)) {
-          const record = await json(join(directory, name)); checks.push({ ...record, current: record.after === fingerprint });
-        }
-        const worker = await json(join(directory, "result.json")).catch((error: any) => { if (error.code === "ENOENT") return null; throw error; });
-        let report, sourceState;
-        try { report = await tail(join(directory, "report.md")); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
-        try { sourceState = { unchanged: await sourceSnapshot(task.repo, config) === task.sourceFingerprint }; }
-        catch { sourceState = { unchanged: null, error: "Source state unavailable" }; }
-        const current = await observe(task.id), status = current.tasks.find((row: any) => row.label === `pi:${task.namespace}:${task.nonce}`);
-        guard(start, signal);
-        if (input.openDiff) await ctx.executeTool("worktree_panel_target", { path: task.worktree, base: task.base }, { signal });
-        return response({ task: task.id, attempt: task.attempt, executionHost: task.executionHost ?? null, environment: task.execution ?? null, route: task.route, backend: task.backend ?? "pi", status: { nonce: task.nonce, phase: status?.phase ?? "ABSENT", id: status?.id, exitCode: status?.exitCode },
-          worker, fingerprint, trackedPatch, untracked, checks, report, sourceState, baseline: { base: task.base, sourceHead: task.sourceHead, sourceFingerprint: task.sourceFingerprint },
-          worktree: task.worktree, reviewRequired: true, reviewer: "main-agent", accepted: false,
-          cleanup: { tool: "delegate_cleanup", task: task.id, instruction: "After review and applying/discarding the result, keep needed data in the main session and remove this disposable workspace. No archive will be made." },
-          missingChecks: task.checks.map((_: unknown, i: number) => i).filter((i: number) => !checks.some(c => c.index === i && c.passed && c.current)) });
+      const data = await collectWorkspace(config, input.task, {
+        observe: configuredObserver(), guard: () => guard(start, signal),
+        onCollected: async data => {
+          guard(start, signal);
+          if (input.openDiff) await ctx.executeTool("worktree_panel_target", { path: data.worktree, base: data.baseline.base }, { signal });
+        },
       });
+      return response(data);
     },
   });
   pi.registerTool({

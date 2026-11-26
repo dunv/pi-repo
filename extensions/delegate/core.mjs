@@ -329,9 +329,15 @@ export async function runToFiles(executable, args, options, stdoutPath, stderrPa
   } finally { await out.close(); if (err !== out) await err.close(); await stdin?.close(); }
 }
 export async function tail(path, limit = 8192) {
-  const file = await open(path, 'r');
-  try { const size = (await file.stat()).size, data = Buffer.alloc(Math.min(size, limit));
-    await file.read(data, 0, data.length, Math.max(0, size - data.length));
-    return { path, bytes: size, truncated: size > limit, text: data.toString('utf8') };
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16384) throw new Error('Invalid report tail limit');
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await file.stat();
+    if (!before.isFile() || before.uid !== process.getuid() || before.mode & 0o077) throw new Error('Unsafe private report');
+    const size = before.size, data = Buffer.alloc(Math.min(size, limit));
+    const { bytesRead } = await file.read(data, 0, data.length, Math.max(0, size - data.length));
+    const after = await file.stat();
+    if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new Error('Report changed during read');
+    return { path, bytes: size, truncated: size > limit, text: data.subarray(0, bytesRead).toString('utf8') };
   } finally { await file.close(); }
 }

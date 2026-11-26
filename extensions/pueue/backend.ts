@@ -158,7 +158,7 @@ export async function privateDirectory(path: string) {
 export async function sliceLog(path: string, offset?: number, limit = 4096) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16384
     || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))) throw new Error("Invalid log slice");
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
     if (!info.isFile()) throw new Error("Not a regular backend log");

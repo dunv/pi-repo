@@ -1,9 +1,12 @@
 # Remote delegate execution: staged design
 
-Status: **design plus local host-affinity foundation, not an available remote
-transport**. Updating Pi/Claude or installing Pueue alone does not enable remote
-delegation. Do not expose a remote choice in tools until its entire lifecycle is
-implemented and tested. Existing environments and local tasks remain unchanged.
+Status: **host-affinity foundation plus a source-only read-only protocol pilot,
+not available remote execution**. [The pilot](host-protocol.md) extracts shared
+local collection and implements fixed SSH describe/status/log, but installs no
+endpoint and has no submission/source/result transfer. Updating tools or installing
+Pueue alone does not enable delegation. Do not expose a remote choice in tools
+until its entire lifecycle is implemented and tested. Existing environments and
+local task capabilities remain unchanged.
 
 ## Goal and deployment boundary
 
