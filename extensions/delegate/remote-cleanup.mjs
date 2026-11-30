@@ -4,6 +4,7 @@ import { open, readFile, lstat, realpath, unlink, rmdir, readdir } from 'node:fs
 import { join, isAbsolute, dirname } from 'node:path';
 import { digest, runtimeFrom, privateJSON, writeTask, initiatorLabel } from './core.mjs';
 import { withTaskLock } from './lock.mjs';
+import { assertNoRemoteRevision } from './remote-revision-records.mjs';
 import { loadWorkspace } from './workspace.mjs';
 import { collectRemoteResultLocked } from './result-transfer.mjs';
 import { transportGit, verifyCleanSourceHead } from './source-transfer.mjs';
@@ -114,6 +115,7 @@ function validatePlan(plan, context, req) {
 }
 async function currentGates(plan, context, req, observe) {
   const { runtime, seal, parents } = context, target = validatePlan(plan, context, req);
+  await assertNoRemoteRevision(plan.task, runtime);
   if (!sameHost(req.expectedHost, await currentExecutionHost(runtime)) || digest(await readFile(seal.path)) !== seal.sha256
     || !same(parents, { state: await privateRoot(runtime.state), source: await privateRoot(runtime.remoteSourceRoot) })
     || !same(await preparationClaim(runtime, req.task), plan.preparation.claim)) fail();

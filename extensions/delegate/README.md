@@ -229,8 +229,12 @@ independent materialization identity and shared local locks; it never deletes re
 source/task state. A separate [internal remote cleanup pilot](remote-cleanup.md)
 owns initial tasks' private repositories/worktrees/scratch, retaining closing
 bindings for explicit interrupted completion and permanent preparation/nonce fences.
-No SSH upload/collect/cleanup, model host choice, revisions or check-bearing lifecycle
-is exposed. Unsupported control paths (including `.agents`) refuse rather than
+An internal [first-revision preparation pilot](remote-revision.md) now records a
+candidate without rewriting the sealed initial task or admitting another worker.
+Its permanent claim blocks old launch/handoff/cleanup, including after scratch loss.
+Revision admission/results/cleanup are still unsupported. No SSH upload/collect/
+cleanup, model host choice, revision execution or check-bearing lifecycle is exposed.
+Unsupported control paths (including `.agents`) refuse rather than
 being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.

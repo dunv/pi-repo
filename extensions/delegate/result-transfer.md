@@ -14,6 +14,10 @@ bindings, runtime bytes, host affinity, registered worktree identity, task locks
 current backend and scope idle gates remain authoritative on the execution host.
 Incomplete transactions block collection, even if a queue row is terminal/absent.
 No marker repair, repeat admission, workload retry or fallback is introduced.
+A [pending first-revision preparation claim](remote-revision.md) also blocks this
+initial-result path, even if its payload directory was removed. It must not be
+misrepresented as another initial attempt's completion or ignored to collect stale
+initial reports; revision result support is still a separate gate.
 
 `exportRemoteResult(runtimePath, {task, expectedHost, expectedNonce}, {observe,
 guard?})` holds the exclusive host task lock through export and revalidation.

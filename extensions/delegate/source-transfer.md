@@ -210,7 +210,11 @@ The latter retains verified closing bindings while querying current host-local
 liveness; it never repairs incomplete preparation/admission. Its raw unchanged-main
 check `verifyCleanSourceHead` verifies HEAD/index/file trees without doubling a
 large original HEAD into a transport payload. Public transfer limits are unchanged.
-Next: same-host revisions and check-bearing lifecycle/results; only then expose a
+A separately fenced [first-revision preparation pilot](remote-revision.md) now
+preserves the sealed initial task/workspace without submitting work. Its pending
+claim blocks old launch/handoff/cleanup; it is not revision execution support.
+Next: revision admission/current-attempt authorization/results/cleanup, subsequent
+same-host revisions and check-bearing lifecycle/results; only then expose a
 separately bounded authenticated upload/preparation/submission/collection/cleanup
 protocol and model tools.
 The existing 8 KiB read-only protocol must not be repurposed to accept this payload

@@ -16,6 +16,10 @@ remote cleanup authority. The [dedicated remote cleanup pilot](remote-cleanup.md
 now supports fully prepared/admitted initial no-check tasks, including explicitly
 requested closing-subset completion with current backend/scope guards. Incomplete
 preparation/admission remains inspect-only; closing is not a reconciliation shortcut.
+[First-revision preparation](remote-revision.md) now freezes a separately fenced
+candidate in the same workspace, without changing initial task bindings or issuing
+a queue action. Revision execution/admission/result/cleanup support remains a gate;
+pending claims deliberately block old launch and cleanup paths.
 Updating tools or installing Pueue alone does not enable delegation. Do not expose
 a remote choice in tools until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.

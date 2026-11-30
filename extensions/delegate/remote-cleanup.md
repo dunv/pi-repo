@@ -13,7 +13,11 @@ change, and remote execution remains unavailable through model tools.
 
 Only a fully prepared AND fully admission-recorded initial v2 no-check task is
 supported. No checks/profile, revisions, legacy migration or incomplete-admission
-recovery is added. Incomplete preparation/admission remains inspect-only; an EXITED,
+recovery is added. [First-revision preparation claims](remote-revision.md), including
+partial/corrupt claims whose mutable scratch disappeared, block this initial
+cleanup path even when an older cleanup plan exists. They require a future dedicated
+revision-bearing lifecycle, not deletion of fences or initial receipt reuse.
+Incomplete preparation/admission remains inspect-only; an EXITED,
 KILLED or absent backend row cannot manufacture the missing bindings.
 
 ```text

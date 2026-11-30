@@ -6,6 +6,7 @@ import { join, dirname, isAbsolute } from 'node:path';
 import { privateJSON, digest, git } from './core.mjs';
 import { repositoryIdentity } from './repository.mjs';
 import { assertPreparationReady } from './preparation-records.mjs';
+import { assertNoRemoteRevision } from './remote-revision-records.mjs';
 import { keys, isUUID, sameHost } from './host-protocol.mjs';
 
 export const INTENT = 'admission-intent.json';
@@ -150,6 +151,7 @@ export function validateAdmissionRecords(task, records) {
   return { intent, receipt, complete, submission };
 }
 export async function assertAdmissionIdle(task, runtime) {
+  await assertNoRemoteRevision(task, runtime);
   // Cleanup sets closing only after its full idle gates. Removal may already
   // have deleted some records; preserve the existing explicit-finish protocol.
   // Current backend/scope/lock checks still run in assertWorkspaceIdle.
@@ -160,6 +162,7 @@ export async function assertAdmissionIdle(task, runtime) {
   if (records) await assertNonceReservation(runtime, records.intent.nonce);
 }
 export async function assertAdmissionLaunch(task, runtimePath, runtime) {
+  await assertNoRemoteRevision(task, runtime);
   await assertPreparationReady(task, runtime, runtimePath);
   const records = await admissionRecords(task);
   if (!records) {
