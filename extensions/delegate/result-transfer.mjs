@@ -1,5 +1,6 @@
 // Internal remote result pilot. No SSH, worker launch, integration or cleanup.
 import { constants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { open, lstat, realpath, mkdir, readdir, readFile } from 'node:fs/promises';
 import { join, isAbsolute, dirname } from 'node:path';
 import { digest, runtimeFrom, snapshot } from './core.mjs';
@@ -150,7 +151,7 @@ export async function resultOriginIdentity(repo, runtime) {
   return { path: repo, device: st.dev, inode: st.ino, repository };
 }
 
-async function privateRoot(path) {
+export async function openReviewRoot(path) {
   if (!isAbsolute(path) || await realpath(path) !== path) fail();
   // Without a .git of its own, a mirror must not inherit another repository's
   // discovery/control context. Bind-mounted aliases must not bypass isolation.
@@ -161,9 +162,11 @@ async function privateRoot(path) {
   }
   assertNoPayloadMounts(path, [path], await readFile('/proc/self/mountinfo', 'utf8'));
   const fd = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  const st = await fd.stat();
-  if (st.uid !== process.getuid() || st.mode & 0o077) { await fd.close(); fail(); }
-  return fd;
+  try {
+    const st = await fd.stat();
+    if (st.uid !== process.getuid() || st.mode & 0o077) fail();
+    return fd;
+  } catch (error) { await fd.close(); throw error; }
 }
 async function writeExclusive(parent, name, data) {
   const file = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -196,45 +199,62 @@ async function mirrorTree(parent, name, files, blobs) {
 }
 // Caller supplies pre-existing operator-owned mirror root and original local repo
 // mapping. No remote pathname becomes a local source/control path. No auto-apply.
-export async function importRemoteResult(value, { binding, origin, repo, originIdentity, runtime, mirrorRoot }) {
-  const validated = validateRemoteResult(value, { binding, origin });
+export async function importRemoteResult(value, { binding, origin, repo, originIdentity, runtime: configuredRuntime, mirrorRoot }) {
+  const validated = validateRemoteResult(value, { binding, origin }), runtime = structuredClone(configuredRuntime);
   // Copy/validate before awaits; preserve local mapping only on the controller.
   const expectedOrigin = validated.original.snapshot, envelope = validated.envelope, expectedIdentity = structuredClone(originIdentity);
-  if (!isAbsolute(repo) || !isAbsolute(mirrorRoot) || await realpath(repo) !== repo || inside(mirrorRoot, repo) || inside(repo, mirrorRoot)
+  if (!isAbsolute(runtime.flock ?? '') || !isAbsolute(repo) || !isAbsolute(mirrorRoot) || await realpath(repo) !== repo || inside(mirrorRoot, repo) || inside(repo, mirrorRoot)
     || inside(mirrorRoot, repo + '.worktrees') || (runtime.state && (inside(mirrorRoot, runtime.state) || inside(runtime.state, mirrorRoot)))
     || (runtime.remoteSourceRoot && (inside(mirrorRoot, runtime.remoteSourceRoot) || inside(runtime.remoteSourceRoot, mirrorRoot)))
     || !same(expectedIdentity, await resultOriginIdentity(repo, runtime))) fail();
   const sourceState = (await exportSourceSnapshot(repo, runtime)).fingerprint === expectedOrigin.fingerprint ? 'UNCHANGED' : 'DRIFTED';
-  const parent = await privateRoot(mirrorRoot);
-  const name = `${envelope.binding.task}-${envelope.fingerprint}`;
-  let root;
+  const parent = await openReviewRoot(mirrorRoot);
   try {
-    // Same-result imports never overwrite or silently accept a partial mirror.
-    await mkdir(`/proc/self/fd/${parent.fd}/${name}`, { mode: 0o700 }); await parent.sync();
-    root = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    await writeExclusive(root, 'result.json', JSON.stringify(envelope) + '\n');
-    await writeExclusive(root, 'origin.json', JSON.stringify(expectedOrigin) + '\n');
-    await mirrorTree(root, 'baseline', expectedOrigin.baseline, validated.original.blobs);
-    await mirrorTree(root, 'current', envelope.source.baseline, validated.source.blobs);
-    const changes = [], before = new Map(expectedOrigin.baseline.map(f => [f.path, f]));
-    const after = new Map(envelope.source.baseline.map(f => [f.path, f]));
-    for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
-      const a = before.get(path), b = after.get(path);
-      if (!same(a, b)) changes.push({ path, before: a ?? null, after: b ?? null });
-    }
-    for (let i = 0; i < artifactNames.length; i++) if (validated.artifacts[i] !== null) await writeExclusive(root, `artifact-${artifactNames[i]}`, validated.artifacts[i]);
-    const currentSourceState = (await exportSourceSnapshot(repo, runtime)).fingerprint === expectedOrigin.fingerprint ? 'UNCHANGED' : 'DRIFTED';
-    if (!same(expectedIdentity, await resultOriginIdentity(repo, runtime))) fail();
-    const review = { version: 1, kind: 'remote-review-mirror', task: envelope.binding.task, fingerprint: envelope.fingerprint,
-      originRepository: expectedIdentity, sourceState: sourceState === 'UNCHANGED' && currentSourceState === 'UNCHANGED' ? 'UNCHANGED' : 'DRIFTED',
-      changes, symlinksAreRegularFiles: true, executableModesAreMetadata: true,
-      checks: [], accepted: false, reviewRequired: true, integrationRequired: true };
-    // Written last. Absence means interrupted import, never readiness/acceptance.
-    await writeExclusive(root, 'review.json', JSON.stringify(review, null, 2) + '\n');
-    const st = await lstat(mirrorRoot), held = await parent.stat();
-    const child = await lstat(join(mirrorRoot, name)), childHeld = await root.stat();
-    if (st.ino !== held.ino || st.dev !== held.dev || await realpath(mirrorRoot) !== mirrorRoot
-      || child.ino !== childHeld.ino || child.dev !== childHeld.dev || !child.isDirectory() || child.isSymbolicLink()) fail();
-    return { ...review, mirror: join(mirrorRoot, name) };
-  } finally { await root?.close(); await parent.close(); }
+    return await withTaskLock({ ...runtime, state: mirrorRoot }, envelope.binding.task, false, async () => {
+      const name = reviewMirrorName(envelope.binding.task, envelope.fingerprint);
+      let root;
+      try {
+        // Same-result imports never overwrite or silently accept a partial mirror.
+        await mkdir(`/proc/self/fd/${parent.fd}/${name}`, { mode: 0o700 }); await parent.sync();
+        root = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        await writeExclusive(root, 'result.json', JSON.stringify(envelope) + '\n');
+        await writeExclusive(root, 'origin.json', JSON.stringify(expectedOrigin) + '\n');
+        await mirrorTree(root, 'baseline', expectedOrigin.baseline, validated.original.blobs);
+        await mirrorTree(root, 'current', envelope.source.baseline, validated.source.blobs);
+        for (let i = 0; i < artifactNames.length; i++) if (validated.artifacts[i] !== null) await writeExclusive(root, `artifact-${artifactNames[i]}`, validated.artifacts[i]);
+        const currentSourceState = (await exportSourceSnapshot(repo, runtime)).fingerprint === expectedOrigin.fingerprint ? 'UNCHANGED' : 'DRIFTED';
+        if (!same(expectedIdentity, await resultOriginIdentity(repo, runtime))) fail();
+        const review = reviewMirrorMetadata(envelope, expectedOrigin, expectedIdentity,
+          sourceState === 'UNCHANGED' && currentSourceState === 'UNCHANGED' ? 'UNCHANGED' : 'DRIFTED', randomUUID());
+        // Written last. Absence means interrupted import, never readiness/acceptance.
+        await writeExclusive(root, 'review.json', JSON.stringify(review, null, 2) + '\n');
+        const st = await lstat(mirrorRoot), held = await parent.stat();
+        const child = await lstat(join(mirrorRoot, name)), childHeld = await root.stat();
+        if (st.ino !== held.ino || st.dev !== held.dev || await realpath(mirrorRoot) !== mirrorRoot
+          || child.ino !== childHeld.ino || child.dev !== childHeld.dev || !child.isDirectory() || child.isSymbolicLink()) fail();
+        return { ...review, mirror: join(mirrorRoot, name),
+          mirrorIdentity: { device: childHeld.dev, inode: childHeld.ino, materialization: review.materialization } };
+      } finally { await root?.close(); }
+    });
+  } finally { await parent.close(); }
+}
+
+export function reviewMirrorName(task, fingerprint) {
+  if (!isUUID(task) || !hash(fingerprint)) fail();
+  return `${task}-${fingerprint}`;
+}
+// Pure projection shared by creation and cleanup; inputs are validated envelopes
+// and the independently retained controller origin identity, never remote paths.
+export function reviewMirrorMetadata(envelope, origin, originIdentity, sourceState, materialization) {
+  if (!['UNCHANGED', 'DRIFTED'].includes(sourceState) || !isUUID(materialization)) fail();
+  const changes = [], before = new Map(origin.baseline.map(f => [f.path, f]));
+  const after = new Map(envelope.source.baseline.map(f => [f.path, f]));
+  for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const a = before.get(path), b = after.get(path);
+    if (!same(a, b)) changes.push({ path, before: a ?? null, after: b ?? null });
+  }
+  return { version: 1, kind: 'remote-review-mirror', task: envelope.binding.task, fingerprint: envelope.fingerprint, materialization,
+    originRepository: structuredClone(originIdentity), sourceState, changes,
+    symlinksAreRegularFiles: true, executableModesAreMetadata: true,
+    checks: [], accepted: false, reviewRequired: true, integrationRequired: true };
 }

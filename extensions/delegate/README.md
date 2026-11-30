@@ -223,8 +223,10 @@ and import them into dedicated host-local repositories, with permanent task/nonc
 fences and inspect-only crash evidence. The internal [result-transfer
 pilot](result-transfer.md) exports fully admitted initial no-check task results
 into inert local review mirrors, with independent origin mapping and source drift
-checks. It is not a runnable workspace or integration/cleanup authority.
-No SSH upload/collect, model host choice, revisions, check-bearing results or
+checks. It is not a runnable workspace or integration authority.
+[Explicit local mirror cleanup](mirror-cleanup.md) validates retained result bytes,
+independent materialization identity and shared local locks; it never deletes remote
+source/task state. No SSH upload/collect, model host choice, revisions, check-bearing results or
 dedicated remote cleanup is exposed. Unsupported control paths (including `.agents`)
 refuse rather than being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH

@@ -90,8 +90,11 @@ mirrorRoot})` validates and copies all input data before materialization. The
 operator supplies a pre-existing canonical private mirror root, outside repository,
 worktree, state and configured remote-source roots. It rejects Git-discovery
 ancestry, symlink roots and payload mounts. No remote pathname selects local
-storage. The original controller-local repository identity is checked before and
-after import; ordinary source drift is reported explicitly, not overwritten.
+storage. Import and [local mirror cleanup](mirror-cleanup.md) share an exclusive
+per-task kernel lock under `<mirrorRoot>/.locks`; trusted local runtime must
+include the absolute `flock` executable. The original controller-local repository
+identity is checked before and after import; ordinary source drift is reported
+explicitly, not overwritten.
 
 Each import creates `<mirrorRoot>/<task>-<result-fingerprint>` exclusively:
 
@@ -99,7 +102,13 @@ Each import creates `<mirrorRoot>/<task>-<result-fingerprint>` exclusively:
 - `baseline/` and `current/`: original final baseline and result final bytes;
 - `artifact-*`: exact supported report artifacts when present;
 - `review.json`: written last, listing exact added/modified/deleted/mode/link
-  changes relative to the inherited dirty baseline, origin mapping and source drift.
+  changes relative to the inherited dirty baseline, origin mapping, source drift
+  and a fresh local materialization UUID.
+
+Import returns `mirrorIdentity: {device, inode, materialization}` for that exact
+local materialization. Retain it independently with the controller handle; the
+UUID prevents a later same-result import or reused inode accepting an old cleanup
+request. The mirror is never a remote execution identity.
 
 Writes use held no-follow directory descriptors and exclusive private files.
 **No Git repository, worker runtime or executable bits are installed.** Symlinks
@@ -117,10 +126,12 @@ A raw worker report cannot override this.
 
 Same-result import refuses if its directory already exists, including an incomplete
 prior import. Errors leave partial mirrors for inspection; absence of `review.json`
-means no completed review materialization. No overwrite, resume, sweep, remote
-cleanup or local mirror cleanup is added. Revisions and both cleanup sides remain
-separate implementation gates. Preserve required data before any future separately
-guarded cleanup. Import success cannot authorize deleting remote evidence.
+means no completed review materialization. No overwrite, import-resume, sweep or
+remote cleanup is added. [Explicit local mirror cleanup](mirror-cleanup.md) now
+validates exact retained content and the independent local identity; it does not
+handle incomplete imports or imply remote deletion. Revisions and remote cleanup
+remain separate implementation gates. Import success cannot authorize deleting
+remote evidence.
 
 ## Verification
 

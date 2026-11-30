@@ -11,6 +11,8 @@ internal snapshot/import APIs with permanent replay fences, not an SSH upload or
 prepare endpoint. An [internal result-transfer pilot](result-transfer.md) adds
 complete content export and inert review mirrors for initial fully admitted no-check
 tasks, not an SSH collection endpoint or support for revisions/check-bearing tasks.
+[Local mirror cleanup](mirror-cleanup.md) is separately guarded and carries no
+remote cleanup authority. Remote repository/task cleanup remains unimplemented.
 Incomplete transactions remain inspect-only, without recovery mutation. Updating
 tools or installing Pueue alone does not enable delegation. Do not expose a remote choice in tools
 until its entire lifecycle is implemented and tested. Existing environments and
