@@ -8,6 +8,7 @@ import { validatePolicy } from './prepared.mjs';
 import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace, assertWorkspaceIdle } from './workspace.mjs';
 import { withTaskLock, withAdmissionLock } from './lock.mjs';
+import { assertPreparationReady } from './preparation-records.mjs';
 import { keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
 import { INTENT, RECEIPT, COMPLETE, admissionGroup, admissionPlanHash, admissionRecords,
   durableRecord, syncTask, recordHash, reserveAdmissionNonce, assertNonceReservation, admissionBriefHash, assertRegisteredAdmissionWorktree } from './admission-records.mjs';
@@ -44,6 +45,7 @@ export async function admitPreparedTask(runtimePath, input, { backend, guard = (
       const task = await loadWorkspace(runtime, input.task), host = await currentExecutionHost(runtime);
       if (!sameHost(input.expectedHost, host) || !sameHost(task.executionHost, host)) throw new AdmissionError('HOST_MISMATCH');
       assertBackend(runtime, backend, task);
+      await assertPreparationReady(task, runtime, runtimePath);
       if (await admissionRecords(task) || task.nonce !== undefined || task.remoteAdmission !== undefined || task.attempt !== undefined) throw new AdmissionError('ALREADY_CLAIMED');
       for (const name of ['submission.json', 'started.json', 'containment.json', 'result.json']) {
         if (await exists(join(task.directory, name))) throw new AdmissionError('ALREADY_CLAIMED');

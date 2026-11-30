@@ -14,8 +14,10 @@ Do not enable a live runtime merely because the model-free tests pass.
 - `admitPreparedTask(runtimePath, input, {backend, guard?})`
 - `inspectAdmission(runtimePath, input, {backend})`
 
-Both operate on an **already prepared, registered canonical worktree**. They
-cannot create/recreate a task, transfer source, migrate work, prepare dependencies,
+Both operate on an **already prepared, registered canonical worktree**. The
+separate [source/preparation pilot](source-transfer.md) can produce one-shot remote
+source workspaces; its preparation nonce is distinct from the admission nonce.
+These admission functions cannot create/recreate a task, transfer source, migrate work, prepare dependencies,
 refresh authentication, submit checks, start revisions or integrate results.
 `backend` is the trusted operator's existing Pueue adapter, not request data.
 
@@ -185,8 +187,9 @@ locks, duplicate nonce fences, paused/incompatible groups, runtime/plan drift,
 missing bindings, and normal/interrupted cleanup. No real daemon, worker, model,
 SSH request or system activation is used.
 
-Before deployment: finish source/result transfer, replay-safe task preparation,
-same-host revisions/guarded cleanup, remote v2 provisioning, and actual
+Before deployment: integrate the internal source/preparation APIs with bounded
+SSH/controller transport, finish result transfer and same-host revisions/guarded
+cleanup, remote v2 provisioning, and actual
 scope/resource/auth smoke verification. Incomplete transactions remain inspect-only;
 any recovery mutation still requires its own reviewed/authorized contract. This
 internal API does not close those gates or authorize publication/pinning/activation.

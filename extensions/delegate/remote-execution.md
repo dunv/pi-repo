@@ -6,8 +6,10 @@ local collection and implements fixed SSH describe/status/log plus protocol-2
 `inspect-admission`, but installs no endpoint and has no SSH submission/source/result
 transfer. A separate [internal admission pilot](admission.md) fences one-shot queue
 actions for existing v2 workspaces; only its read-only evidence inspector is exposed
-by the protocol. Incomplete transactions remain inspect-only, without a recovery
-mutation or source preparation API. Updating tools or installing
+by the protocol. The [bounded source/preparation pilot](source-transfer.md) adds
+internal snapshot/import APIs with permanent replay fences, not an SSH upload or
+prepare endpoint. Incomplete transactions remain inspect-only, without recovery
+mutation. Updating tools or installing
 Pueue alone does not enable delegation. Do not expose a remote choice in tools
 until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.
@@ -117,6 +119,10 @@ necessary commits/tree/blobs, verify object identities and sanitize private Git
 metadata. Do not invoke untrusted hooks, filters or flake evaluation on import.
 Existing unsupported-source checks remain (conflicts, sparse entries, submodules).
 All source must be appropriate for disclosure to the selected execution host.
+
+The [source-only pilot](source-transfer.md) implements bounded raw snapshots and
+one-shot preparation for a conservative subset of repositories. It is not yet
+wired to SSH/controller tools or result import, revisions and remote cleanup.
 
 Use a bounded explicit file/object manifest rather than unrestricted archive
 extraction. Validate counts/bytes, duplicate names, relative paths, executable

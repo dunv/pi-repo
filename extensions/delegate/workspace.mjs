@@ -8,6 +8,7 @@ import { privateJSON, git, digest, writeTask } from './core.mjs';
 import { assertStopped } from './containment.mjs';
 import { assertExecutionHost } from './execution-host.mjs';
 import { assertAdmissionIdle } from './admission-records.mjs';
+import { assertPreparationReady } from './preparation-records.mjs';
 import { repositoryIdentity, assertNoPayloadMounts } from './repository.mjs';
 import { withTaskLock } from './lock.mjs';
 
@@ -44,6 +45,7 @@ export async function loadWorkspace(runtime, id, allowClosing = false) {
     || dirname(task.worktree ?? '') !== task.repo + '.worktrees' || !basename(task.worktree).endsWith(id)
     || !task.repository?.main) throw new Error('Workspace manifest identity mismatch');
   if (!same(await repositoryIdentity(task.repository.main, runtime), task.repository)) throw new Error('Workspace repository changed');
+  await assertPreparationReady(task, runtime);
   if (!allowClosing && task.closing) throw new Error('Workspace cleanup is in progress; inspect it or explicitly finish cleanup');
   return task;
 }
@@ -59,6 +61,7 @@ async function attempts(task) {
 }
 export async function assertWorkspaceIdle(task, runtime, observe, stopped = assertStopped) {
   await assertExecutionHost(task, runtime);
+  await assertPreparationReady(task, runtime);
   await assertAdmissionIdle(task, runtime);
   const snapshot = await observe(task.id);
   if (snapshot?.namespace !== task.namespace || !Array.isArray(snapshot.tasks)) throw new Error('Complete current task backend unavailable');
@@ -118,6 +121,7 @@ async function inspectTree(path, identity) {
 }
 export async function inspectWorkspace(runtime, id, observe, who, stopped) {
   const task = await loadWorkspace(runtime, id, true), rootIdentity = await directory(task.directory, true);
+  if (task.remotePreparation !== undefined) throw new Error('Remote source repositories need dedicated cleanup; retain all preparation evidence');
   await assertWorkspaceIdle(task, runtime, observe, stopped);
   const paths = [task.directory];
   let stamp = null, head = null, worktreeIdentity = null;

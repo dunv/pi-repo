@@ -5,6 +5,7 @@ import { open, readFile } from 'node:fs/promises';
 import { join, dirname, isAbsolute } from 'node:path';
 import { privateJSON, digest, git } from './core.mjs';
 import { repositoryIdentity } from './repository.mjs';
+import { assertPreparationReady } from './preparation-records.mjs';
 import { keys, isUUID, sameHost } from './host-protocol.mjs';
 
 export const INTENT = 'admission-intent.json';
@@ -152,8 +153,12 @@ export async function assertAdmissionIdle(task, runtime) {
   if (records) await assertNonceReservation(runtime, records.intent.nonce);
 }
 export async function assertAdmissionLaunch(task, runtimePath, runtime) {
+  await assertPreparationReady(task, runtime, runtimePath);
   const records = await admissionRecords(task);
-  if (!records) return;
+  if (!records) {
+    if (task.remotePreparation !== undefined) throw new Error('Prepared remote source requires explicit one-shot admission');
+    return;
+  }
   const { intent, receipt } = records;
   await assertNonceReservation(runtime, intent.nonce);
   // A worker may start after controller death following enqueue but before the

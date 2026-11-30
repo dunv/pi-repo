@@ -203,8 +203,10 @@ shared locks, schema/size/host binding, stale attempts, active/unknown/killed/ab
 phases, log offsets, duplicate/replaced backend IDs, symlink refusal, sanitized
 errors and no retries. No live SSH daemon, model, existing task or system is used.
 
-Next: bounded exact source/result transfer, replay-safe preparation, local review
-mirrors and same-host revisions/guarded cleanup. Incomplete admission remains
+Next: integrate the internal [bounded source/preparation APIs](source-transfer.md)
+through a separately reviewed payload protocol, then result transfer, local review
+mirrors and same-host revisions/guarded cleanup. This read-only protocol's 8 KiB
+bound is not implicitly widened to accept snapshots. Incomplete admission remains
 inspect-only; any reconciliation mutation needs a separate reviewed contract. Expose
 no model-facing remote choice until the complete lifecycle/isolation is verified.
 Publication, source-pin changes, re-preparation of v2 policy seals and deployment

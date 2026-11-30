@@ -215,9 +215,14 @@ describe/status/log and `inspect-admission` through a fixed SSH client, without
 installing an endpoint or enabling submission. All current tools still operate
 locally. A separate [internal one-shot admission pilot](admission.md) adds fsynced
 claims, shared two-slot grouping and runtime/plan seals for existing v2 workspaces,
-but no SSH submit/recovery mutation, source transfer or live opt-in. Its inspector
+but no SSH submit/recovery mutation or live opt-in. Its inspector
 reports durable milestones independently from current queue phase; incomplete
 transactions deliberately block handoff without automatic repair or replay.
+[Bounded source/preparation APIs](source-transfer.md) now export exact raw baselines
+and import them into dedicated host-local repositories, with permanent task/nonce
+fences and inspect-only crash evidence. They remain internal: no SSH upload, model
+host choice, result mirrors, revisions or dedicated remote cleanup is exposed.
+Unsupported control paths (including `.agents`) refuse rather than being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.
 

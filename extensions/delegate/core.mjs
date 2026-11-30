@@ -12,6 +12,7 @@ import { repositoryIdentity } from './repository.mjs';
 import { currentExecutionHost, assertExecutionHost, validateExecutionHostId } from './execution-host.mjs';
 import { environments, selectEnvironment, assertTaskEnvironment, assertTool, validateEnvironmentRoute } from './environments.mjs';
 import { seal, validatePolicy, validatePrepared } from './prepared.mjs';
+import { assertPreparationReady } from './preparation-records.mjs';
 
 const exec = promisify(execFile);
 export const ENTRY = 'pi.delegate.task.v1';
@@ -54,6 +55,8 @@ export async function runtimeFrom(path) {
   const runtime = await json(path);
   if (runtime.executionHostId !== undefined) validateExecutionHostId(runtime.executionHostId);
   if (runtime.remoteAdmissionProtocol !== undefined && runtime.remoteAdmissionProtocol !== 1) throw new Error('Unsupported remote admission protocol');
+  if (runtime.remotePreparationProtocol !== undefined && (runtime.remotePreparationProtocol !== 1
+    || typeof runtime.remoteSourceRoot !== 'string' || !isAbsolute(runtime.remoteSourceRoot))) throw new Error('Unsupported remote source preparation');
   if (runtime.workerSlice !== undefined && (typeof runtime.workerSlice !== 'string'
     || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*\.slice$/.test(runtime.workerSlice))) throw new Error('Invalid delegate worker slice');
   for (const key of ['git', 'node', 'pi', 'flock', 'ssh', 'home', 'state', 'launcher']) {
@@ -72,6 +75,9 @@ export async function assertOpen(task) {
 }
 export async function assertWorktree(task, runtime, clean = false) {
   await assertOpen(task);
+  // Ordinary worker namespaces need not expose host preparation/lock metadata.
+  // Trusted host adapters separately check for claims even if an annotation was removed.
+  if (task.remotePreparation !== undefined) await assertPreparationReady(task, runtime);
   const root = (await git(runtime, task.worktree, ['rev-parse', '--show-toplevel'])).trim();
   const head = (await git(runtime, task.worktree, ['rev-parse', 'HEAD'])).trim();
   if (await realpath(root) !== task.worktree || (clean && head !== task.base)) throw new Error('Worker checkout moved or initial HEAD changed');
@@ -237,7 +243,7 @@ export function attemptDirectory(task, attempt) {
 }
 export async function prepareRevision(task, input, runtime) {
   await assertExecutionHost(task, runtime);
-  if (task.remoteAdmission !== undefined) throw new Error('Admission-managed tasks require a future remote revision API; no local fallback');
+  if (task.remoteAdmission !== undefined || task.remotePreparation !== undefined) throw new Error('Admission-managed/prepared tasks require a future remote revision API; no local fallback');
   if (runtime.revisionProtocol !== 1) throw new Error('Revision launcher unavailable: activate the updated runtime and restart Pi first');
   const backend = workerBackend({ ...input, backend: input.backend ?? task.backend }, runtime);
   await assertOpen(task);
