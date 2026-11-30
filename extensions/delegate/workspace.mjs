@@ -7,6 +7,7 @@ import { Backend, configuration } from '../pueue/backend.ts';
 import { privateJSON, git, digest, writeTask } from './core.mjs';
 import { assertStopped } from './containment.mjs';
 import { assertExecutionHost } from './execution-host.mjs';
+import { assertAdmissionIdle } from './admission-records.mjs';
 import { repositoryIdentity, assertNoPayloadMounts } from './repository.mjs';
 import { withTaskLock } from './lock.mjs';
 
@@ -58,6 +59,7 @@ async function attempts(task) {
 }
 export async function assertWorkspaceIdle(task, runtime, observe, stopped = assertStopped) {
   await assertExecutionHost(task, runtime);
+  await assertAdmissionIdle(task, runtime);
   const snapshot = await observe(task.id);
   if (snapshot?.namespace !== task.namespace || !Array.isArray(snapshot.tasks)) throw new Error('Complete current task backend unavailable');
   const rows = await attempts(task), nonces = new Set();

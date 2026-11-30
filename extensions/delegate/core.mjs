@@ -53,6 +53,7 @@ export async function runtimeFrom(path) {
   if (!path || !isAbsolute(path)) throw new Error('PI_DELEGATE_RUNTIME must name an absolute runtime JSON file');
   const runtime = await json(path);
   if (runtime.executionHostId !== undefined) validateExecutionHostId(runtime.executionHostId);
+  if (runtime.remoteAdmissionProtocol !== undefined && runtime.remoteAdmissionProtocol !== 1) throw new Error('Unsupported remote admission protocol');
   if (runtime.workerSlice !== undefined && (typeof runtime.workerSlice !== 'string'
     || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*\.slice$/.test(runtime.workerSlice))) throw new Error('Invalid delegate worker slice');
   for (const key of ['git', 'node', 'pi', 'flock', 'ssh', 'home', 'state', 'launcher']) {
@@ -236,6 +237,7 @@ export function attemptDirectory(task, attempt) {
 }
 export async function prepareRevision(task, input, runtime) {
   await assertExecutionHost(task, runtime);
+  if (task.remoteAdmission !== undefined) throw new Error('Admission-managed tasks require a future remote revision API; no local fallback');
   if (runtime.revisionProtocol !== 1) throw new Error('Revision launcher unavailable: activate the updated runtime and restart Pi first');
   const backend = workerBackend({ ...input, backend: input.backend ?? task.backend }, runtime);
   await assertOpen(task);

@@ -111,23 +111,26 @@ export class Backend {
   }
   /** Ordinary submissions reuse a session group; never change an existing limit
    * or status (an operator may have deliberately paused/reconfigured it). */
-  async sessionGroup(group: string) {
+  async sessionGroup(group: string) { return this.ensureGroup(group, 3, "Session"); }
+  /** One shared remote-delegate group, independent of initiating sessions. */
+  async delegateGroup(group: string) { return this.ensureGroup(group, 2, "Delegate"); }
+  private async ensureGroup(group: string, parallel: number, kind: string) {
     const inspect = async () => {
       let groups: unknown;
       try { groups = JSON.parse(await this.run(["group", "--json"])); }
-      catch { throw new Error("Session group state unavailable; no default-group fallback"); }
+      catch { throw new Error(`${kind} group state unavailable; no default-group fallback`); }
       if (!object(groups)) throw new Error("Invalid Pueue group schema");
       if (!Object.hasOwn(groups, group)) return false;
       const entry = groups[group];
-      if (!object(entry) || entry.parallel_tasks !== 3 || !["Running", "Paused"].includes(String(entry.status))) {
-        throw new Error("Session group configuration differs; operator investigation required");
+      if (!object(entry) || entry.parallel_tasks !== parallel || !["Running", "Paused"].includes(String(entry.status))) {
+        throw new Error(`${kind} group configuration differs; operator investigation required`);
       }
       return true;
     };
     if (await inspect()) return;
-    const reply = await this.run(["group", "add", "--parallel", "3", group]);
+    const reply = await this.run(["group", "add", "--parallel", String(parallel), group]);
     if (reply.trim() !== `New group "${group}" has been created` || !await inspect()) {
-      throw new Error("Session group creation refused or uncertain; no automatic retry or default-group fallback");
+      throw new Error(`${kind} group creation refused or uncertain; no automatic retry or default-group fallback`);
     }
   }
   async add(argv: string[], cwd: string, label: string, group: string): Promise<number> {

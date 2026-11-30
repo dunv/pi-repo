@@ -212,8 +212,12 @@ Results collected for local review are not a workspace migration.
 **Remote execution is not available through tools.** A source-only
 [read-only host protocol pilot](host-protocol.md) implements describe/status/log
 and a fixed SSH client, without installing an endpoint or enabling submission.
-All current tools still operate locally. See [the remote execution design](remote-execution.md)
-for remaining gates; an SSH environment launcher alone cannot implement them safely.
+All current tools still operate locally. A separate [internal one-shot admission
+pilot](admission.md) adds fsynced claims, shared two-slot grouping and runtime/plan
+seals for existing v2 workspaces, but no SSH submit/recovery operation, source
+transfer or live opt-in. Incomplete transactions deliberately block handoff.
+See [the remote execution design](remote-execution.md) for remaining gates; an SSH
+environment launcher alone cannot implement them safely.
 
 ## Storage and deployment
 

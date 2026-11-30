@@ -121,7 +121,10 @@ an active backend. Backend history and full logs are not removed or capped here.
 
 This pilot addresses only tasks with a recorded current submission. A missing
 nonce/admission reply is **not** repaired by inventing one or sending a new submit.
-Durable remote admission and its recovery protocol remain unimplemented.
+A separate [internal admission pilot](admission.md) implements durable queue
+fencing and read-only inspection, but no SSH admission/recovery operation exists.
+Protocol v1 status/log therefore refuse admission-managed workspaces rather than
+projecting an unfinished transaction as an ordinary absent job.
 
 ## Response validation and errors
 
@@ -167,8 +170,8 @@ shared locks, schema/size/host binding, stale attempts, active/unknown/killed/ab
 phases, log offsets, duplicate/replaced backend IDs, symlink refusal, sanitized
 errors and no retries. No live SSH daemon, model, existing task or system is used.
 
-Next: shared one-shot admission with durable task/attempt intent and two-slot remote
-group, then bounded exact source/result transfer and local review mirrors. Expose
+Next: integrate the internal one-shot admission API with an explicit recovery/
+status protocol, then bounded exact source/result transfer and local review mirrors. Expose
 no model-facing remote choice until the complete lifecycle/isolation is verified.
 Publication, source-pin changes, re-preparation of v2 policy seals and deployment
 remain separate. This slice changes no Nix configuration or production source pin.

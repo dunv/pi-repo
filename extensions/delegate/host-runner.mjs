@@ -8,6 +8,7 @@ import { environments } from './environments.mjs';
 import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace } from './workspace.mjs';
 import { withTaskLock } from './lock.mjs';
+import { admissionRecords } from './admission-records.mjs';
 import { HOST_PROTOCOL, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, HostProtocolError, decodeJSON, validateRequest,
   validateResponse, sameHost, keys } from './host-protocol.mjs';
 
@@ -57,6 +58,9 @@ export async function dispatchHostRequest(request, context) {
       // No fabricated affinity for legacy local manifests, and never interpret
       // remote path/cgroup evidence here or return other users' backend rows.
       if (!sameHost(task.executionHost, host)) throw new HostProtocolError('HOST_MISMATCH');
+      // Protocol v1 has no admission-uncertainty payload. Do not project an
+      // unfinished one-shot transaction as ordinary ABSENT/current task status.
+      if (task.remoteAdmission !== undefined || await admissionRecords(task)) throw new HostProtocolError('UNAVAILABLE');
       if (task.namespace !== backend.config.namespace || task.nonce !== request.nonce || (task.attempt ?? null) !== request.attempt) {
         throw new HostProtocolError('STALE_ATTEMPT');
       }

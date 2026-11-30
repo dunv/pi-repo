@@ -117,6 +117,16 @@ test('wrong host, stale attempt and unsupported mutations fail before backend ac
   assert.equal(f.queries(), 0);
 }));
 
+test('read-only protocol v1 refuses admission-managed tasks rather than implying an absent transaction completed', () => fixture(async f => {
+  await writeTask({ ...f.task, remoteAdmission: 1 });
+  assert.equal((await f.invoke(f.request('status'))).error.code, 'UNAVAILABLE');
+  assert.equal(f.queries(), 0);
+  await writeTask(f.task);
+  await writeFile(join(f.task.directory, 'admission-intent.json'), '{partial', { mode: 0o600 });
+  assert.equal((await f.invoke(f.request('status'))).error.code, 'UNAVAILABLE');
+  assert.equal(f.queries(), 0);
+}));
+
 test('logs are bounded, byte-addressed, untrusted and cannot select arbitrary paths', () => fixture(async f => {
   const req = { ...f.request('log'), offset: 2, limit: 5 }, reply = await f.invoke(req);
   validateResponse(reply, req);
