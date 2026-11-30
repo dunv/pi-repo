@@ -6,17 +6,17 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { sshInvocation, requestHost } from '../host-client.mjs';
-import { validateRequest, validateResponse, validHost, MAX_RESPONSE_BYTES } from '../host-protocol.mjs';
+import { HOST_PROTOCOL, validateRequest, validateResponse, validHost, MAX_RESPONSE_BYTES } from '../host-protocol.mjs';
 
 const host = { version: 1, id: 'gmkEvoX2', machineIdSha256: 'a'.repeat(64) };
-const request = () => ({ protocol: 1, requestId: randomUUID(), operation: 'status', expectedHost: host, task: randomUUID(), attempt: null, nonce: randomUUID() });
+const request = () => ({ protocol: HOST_PROTOCOL, requestId: randomUUID(), operation: 'status', expectedHost: host, task: randomUUID(), attempt: null, nonce: randomUUID() });
 async function fixture(fn, body = '') {
   const dir = await mkdtemp(join(tmpdir(), 'delegate-host-client-'));
   try {
     const capture = join(dir, 'capture.jsonl'), ssh = join(dir, 'ssh');
     await writeFile(ssh, `#!${process.execPath}\nconst fs=require('node:fs');const req=JSON.parse(fs.readFileSync(0,'utf8'));
 fs.appendFileSync(${JSON.stringify(capture)},JSON.stringify({args:process.argv.slice(2),env:process.env,request:req})+'\\n');
-const reply={protocol:1,requestId:req.requestId,operation:req.operation,host:${JSON.stringify(host)},ok:true,result:{task:req.task,attempt:req.attempt,nonce:req.nonce,phase:'QUEUED',id:42}};
+const reply={protocol:${HOST_PROTOCOL},requestId:req.requestId,operation:req.operation,host:${JSON.stringify(host)},ok:true,result:{task:req.task,attempt:req.attempt,nonce:req.nonce,phase:'QUEUED',id:42}};
 ${body || 'console.log(JSON.stringify(reply));'}\n`, { mode: 0o700 });
     const config = { ssh, target: 'dmzGmkTec', runner: "/operator path/runner'quote", operatorConfig: '/private/config file.json',
       home: dir, path: process.env.PATH, expectedHost: host };
@@ -76,7 +76,7 @@ test('task operations require a pinned host; invalid routing/extra fields never 
   assert.throws(() => sshInvocation({ ...f.config, expectedHost: undefined }, req), /HOST_MISMATCH/);
   assert.throws(() => sshInvocation(f.config, { ...req, expectedHost: { ...host, id: 'different' } }), /HOST_MISMATCH/);
   assert.throws(() => sshInvocation(f.config, { ...req, operation: 'submit' }), /INVALID_REQUEST/);
-  const describe = { protocol: 1, requestId: randomUUID(), operation: 'describe' };
+  const describe = { protocol: HOST_PROTOCOL, requestId: randomUUID(), operation: 'describe' };
   assert.equal(sshInvocation({ ...f.config, expectedHost: undefined }, describe).request.expectedHost, undefined);
   assert.deepEqual(sshInvocation(f.config, describe).request.expectedHost, host);
   await assert.rejects(readFile(f.capture), { code: 'ENOENT' });
@@ -87,7 +87,7 @@ test('protocol identifiers must be strings, not coercible arrays', () => {
   assert.equal(validHost({ ...host, machineIdSha256: [host.machineIdSha256] }), false);
   for (const field of ['requestId', 'task', 'nonce']) assert.throws(() => validateRequest({ ...req, [field]: [req[field]] }), /INVALID_REQUEST/);
   assert.throws(() => validateRequest({ ...req, attempt: [randomUUID()] }), /INVALID_REQUEST/);
-  assert.throws(() => validateResponse({ protocol: 1, requestId: req.requestId, operation: req.operation, host, ok: true,
+  assert.throws(() => validateResponse({ protocol: HOST_PROTOCOL, requestId: req.requestId, operation: req.operation, host, ok: true,
     result: { task: req.task, attempt: req.attempt, nonce: req.nonce, phase: 'KILLED', id: 42, exitCode: 0 } }, req), /INVALID_RESPONSE/);
 });
 

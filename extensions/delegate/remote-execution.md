@@ -2,11 +2,12 @@
 
 Status: **host-affinity foundation plus a source-only read-only protocol pilot,
 not available remote execution**. [The pilot](host-protocol.md) extracts shared
-local collection and implements fixed SSH describe/status/log, but installs no
-endpoint and has no SSH submission/source/result transfer. A separate
-[internal admission pilot](admission.md) now fences one-shot queue actions for
-existing v2 workspaces; it is not exposed by the protocol and has no incomplete-
-transaction recovery or source preparation API. Updating tools or installing
+local collection and implements fixed SSH describe/status/log plus protocol-2
+`inspect-admission`, but installs no endpoint and has no SSH submission/source/result
+transfer. A separate [internal admission pilot](admission.md) fences one-shot queue
+actions for existing v2 workspaces; only its read-only evidence inspector is exposed
+by the protocol. Incomplete transactions remain inspect-only, without a recovery
+mutation or source preparation API. Updating tools or installing
 Pueue alone does not enable delegation. Do not expose a remote choice in tools
 until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.

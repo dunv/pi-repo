@@ -10,7 +10,7 @@ import { prepare, writeTask, save } from '../core.mjs';
 import { Backend } from '../../pueue/backend.ts';
 import { environmentFixture } from './environment-fixture.mjs';
 import { dispatchHostRequest, handleHostInput, loadHostContext, readRequest } from '../host-runner.mjs';
-import { validateResponse, MAX_REQUEST_BYTES } from '../host-protocol.mjs';
+import { HOST_PROTOCOL, HOST_OPERATIONS, validateResponse, MAX_REQUEST_BYTES } from '../host-protocol.mjs';
 import { requestHost } from '../host-client.mjs';
 import { Readable } from 'node:stream';
 
@@ -41,7 +41,7 @@ async function fixture(fn) {
       return JSON.stringify({ tasks: rows });
     };
     const context = { runtime, backend: new Backend(pueue, run), sourceRevision: 'a'.repeat(40), toolVersions: { pi: '1.3.0', claude: '2.1.306', pueue: '4.0.4' } };
-    const request = operation => ({ protocol: 1, requestId: randomUUID(), operation, expectedHost: task.executionHost,
+    const request = operation => ({ protocol: HOST_PROTOCOL, requestId: randomUUID(), operation, expectedHost: task.executionHost,
       ...(operation === 'describe' ? {} : { task: task.id, attempt: null, nonce: task.nonce }) });
     const invoke = async req => JSON.parse(await handleHostInput(JSON.stringify(req), async () => context));
     await writeFile(join(pueue.data, 'task_logs', '42.log'), 'untrusted log content\n');
@@ -55,7 +55,7 @@ test('describe projects declared capabilities without probing models or the back
   const reply = await dispatchHostRequest(req, f.context);
   validateResponse(reply, req);
   assert.equal(reply.result.remoteExecution, false); assert.equal(reply.result.readinessVerified, false);
-  assert.deepEqual(reply.result.operations, ['describe', 'status', 'log']);
+  assert.deepEqual(reply.result.operations, HOST_OPERATIONS);
   assert.equal(reply.result.environments.length, 3); assert.equal(f.queries(), 0);
   assert.doesNotMatch(JSON.stringify(reply), /SECRET|fixture\/launcher|fixture\/pi|parent-session/);
 }));
@@ -117,7 +117,7 @@ test('wrong host, stale attempt and unsupported mutations fail before backend ac
   assert.equal(f.queries(), 0);
 }));
 
-test('read-only protocol v1 refuses admission-managed tasks rather than implying an absent transaction completed', () => fixture(async f => {
+test('ordinary status refuses admission-managed tasks rather than implying an absent transaction completed', () => fixture(async f => {
   await writeTask({ ...f.task, remoteAdmission: 1 });
   assert.equal((await f.invoke(f.request('status'))).error.code, 'UNAVAILABLE');
   assert.equal(f.queries(), 0);
@@ -163,12 +163,12 @@ test('duplicate labels, replaced numeric IDs and symlink log files never export 
 
 test('malformed/oversized input never loads operator context and errors never serialize exceptions', async () => {
   let calls = 0;
-  for (const text of ['{SECRET', '{}', 'x'.repeat(MAX_REQUEST_BYTES + 1), JSON.stringify({ protocol: 2, requestId: randomUUID(), operation: 'describe' })]) {
+  for (const text of ['{SECRET', '{}', 'x'.repeat(MAX_REQUEST_BYTES + 1), JSON.stringify({ protocol: 1, requestId: randomUUID(), operation: 'describe' })]) {
     const reply = JSON.parse(await handleHostInput(text, async () => { calls++; throw new Error('SECRET'); }));
     assert.equal(reply.error.code, 'INVALID_REQUEST'); assert.doesNotMatch(JSON.stringify(reply), /SECRET/);
   }
   assert.equal(calls, 0);
-  const req = { protocol: 1, requestId: randomUUID(), operation: 'describe' };
+  const req = { protocol: HOST_PROTOCOL, requestId: randomUUID(), operation: 'describe' };
   const reply = JSON.parse(await handleHostInput(JSON.stringify(req), async () => { throw new Error('SECRET_STDERR'); }));
   assert.equal(reply.error.code, 'UNAVAILABLE');
   assert.doesNotMatch(JSON.stringify(reply), /SECRET/);
@@ -180,7 +180,7 @@ async function operatorFiles(f) {
   await writeFile(f.pueue.binary, `#!${process.execPath}\nif(process.argv.includes('--version'))console.log('pueue 4.0.4');else if(process.argv.includes('status'))console.log(require('node:fs').readFileSync(${JSON.stringify(status)},'utf8'));else process.exitCode=99;\n`, { mode: 0o700 });
   const runtime = join(f.dir, 'runtime.json'); await writeFile(runtime, JSON.stringify(f.runtime));
   const cfg = join(f.dir, 'operator.json');
-  await writeFile(cfg, JSON.stringify({ protocol: 1, runtime, pueue: f.pueue, sourceRevision: f.context.sourceRevision, toolVersions: f.context.toolVersions }), { mode: 0o600 });
+  await writeFile(cfg, JSON.stringify({ protocol: HOST_PROTOCOL, runtime, pueue: f.pueue, sourceRevision: f.context.sourceRevision, toolVersions: f.context.toolVersions }), { mode: 0o600 });
   return cfg;
 }
 
@@ -198,7 +198,7 @@ test('fake SSH round-trip exercises client, private bootstrap, runner and projec
   const runner = new URL('../host-runner.mjs', import.meta.url).pathname;
   await writeFile(ssh, `#!${process.execPath}\nconst fs=require('node:fs');const result=require('node:child_process').spawnSync(process.execPath,[${JSON.stringify(runner)},${JSON.stringify(cfg)}],{input:fs.readFileSync(0),encoding:'utf8',env:process.env});process.stdout.write(result.stdout||'');process.exitCode=result.status??1;\n`, { mode: 0o700 });
   const config = { ssh, target: 'fixture-host', runner: '/fixed/operator-wrapper', operatorConfig: cfg, home: f.dir, path: process.env.PATH };
-  const discovered = await requestHost(config, { protocol: 1, requestId: randomUUID(), operation: 'describe' });
+  const discovered = await requestHost(config, { protocol: HOST_PROTOCOL, requestId: randomUUID(), operation: 'describe' });
   assert.equal(config.expectedHost, undefined, 'discovery must not install a machine pin');
   assert.deepEqual(discovered.host, f.task.executionHost);
   const pinned = { ...config, expectedHost: discovered.host };

@@ -1,6 +1,7 @@
 // Read-only protocol pilot. Mutation operations are deliberately not accepted.
 import { validateExecutionHostId } from './execution-host.mjs';
-export const HOST_PROTOCOL = 1;
+export const HOST_PROTOCOL = 2;
+export const HOST_OPERATIONS = ['describe', 'status', 'log', 'inspect-admission'];
 export const MAX_REQUEST_BYTES = 8192;
 export const MAX_RESPONSE_BYTES = 1024 * 1024;
 export const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -29,6 +30,10 @@ export function validateRequest(value) {
   if (!object(value) || value.protocol !== HOST_PROTOCOL || !isUUID(value.requestId)) throw new HostProtocolError('INVALID_REQUEST');
   if (value.operation === 'describe') {
     if (!keys(value, common, common.slice(0, 3)) || (value.expectedHost !== undefined && !validHost(value.expectedHost))) throw new HostProtocolError('INVALID_REQUEST');
+  } else if (value.operation === 'inspect-admission') {
+    if (!keys(value, [...common, 'task', 'nonce'], [...common, 'task'])
+      || !validHost(value.expectedHost) || !isUUID(value.task)
+      || (value.nonce !== undefined && !isUUID(value.nonce))) throw new HostProtocolError('INVALID_REQUEST');
   } else if (['status', 'log'].includes(value.operation)) {
     const fields = [...common, 'task', 'attempt', 'nonce'];
     if (!keys(value, value.operation === 'log' ? [...fields, 'offset', 'limit'] : fields, fields)
@@ -51,6 +56,30 @@ export function validateStatus(value, request) {
     && phases.includes(value.phase) && (value.phase === 'ABSENT' ? value.id === undefined : integer(value.id))
     && (value.exitCode === undefined || (value.phase === 'EXITED' && Number.isSafeInteger(value.exitCode)))
     && (value.phase !== 'ABSENT' || (value.id === undefined && value.exitCode === undefined));
+}
+// Record milestones are durable evidence, not claims about whether a queue
+// action happened. In particular a receipt without a marker remains uncertain.
+export function validateAdmissionStatus(value, request) {
+  const fields = ['task', 'attempt', 'nonce', 'executionHost', 'admission', 'phase', 'id', 'exitCode',
+    'recordStage', 'manifestBound', 'submissionBound', 'receiptVerified', 'runtimeMatches', 'accepted', 'recovery'];
+  if (!keys(value, fields, fields.filter(k => !['id', 'exitCode'].includes(k)))
+    || value.task !== request.task || value.attempt !== null || !isUUID(value.nonce)
+    || (request.nonce !== undefined && value.nonce !== request.nonce)
+    || !sameHost(value.executionHost, request.expectedHost)
+    || !['CONFIRMED', 'UNCERTAIN'].includes(value.admission)
+    || !['INTENT_RECORDED', 'RECEIPT_RECORDED', 'ADMISSION_RECORDED'].includes(value.recordStage)
+    || !['manifestBound', 'submissionBound', 'receiptVerified', 'runtimeMatches'].every(k => typeof value[k] === 'boolean')
+    || value.accepted !== false || value.recovery !== 'INSPECT_ONLY'
+    || !phases.includes(value.phase)
+    || (['ABSENT', 'ADMISSION_UNKNOWN'].includes(value.phase) ? value.id !== undefined : !integer(value.id))
+    || (value.exitCode !== undefined && (value.phase !== 'EXITED' || !Number.isSafeInteger(value.exitCode)))) return false;
+  const complete = value.recordStage === 'ADMISSION_RECORDED', receipt = value.recordStage !== 'INTENT_RECORDED';
+  return (value.admission === 'CONFIRMED') === complete
+    && (!value.submissionBound || value.manifestBound)
+    && (!receipt || (value.manifestBound && value.submissionBound))
+    && value.receiptVerified === (receipt && value.id !== undefined)
+    && (value.phase !== 'ABSENT' || complete)
+    && (value.phase !== 'ADMISSION_UNKNOWN' || !complete);
 }
 function validEnvironment(e, version) {
   if (!keys(e, ['id', 'capabilities', 'verificationProfiles', 'isolation', 'routes'])
@@ -84,7 +113,7 @@ function validDescription(value) {
     && new Set(value.environments.map(e => e?.id)).size === 3
     && value.environments.every(e => validEnvironment(e, value.environmentProtocol))
     && (value.workerSlice === null || (typeof value.workerSlice === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]*\.slice$/.test(value.workerSlice)))
-    && JSON.stringify(value.operations) === JSON.stringify(['describe', 'status', 'log'])
+    && JSON.stringify(value.operations) === JSON.stringify(HOST_OPERATIONS)
     && value.remoteExecution === false && value.readinessVerified === false;
 }
 export function validateResponse(value, request) {
@@ -101,6 +130,7 @@ export function validateResponse(value, request) {
   let valid = false;
   if (request.operation === 'describe') valid = validDescription(value.result);
   else if (request.operation === 'status') valid = validateStatus(value.result, request);
+  else if (request.operation === 'inspect-admission') valid = validateAdmissionStatus(value.result, request);
   else if (request.operation === 'log') {
     const result = value.result, log = result?.log;
     valid = keys(result, ['status', 'log']) && validateStatus(result.status, request) && result.status.phase !== 'ABSENT'

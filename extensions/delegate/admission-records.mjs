@@ -89,8 +89,13 @@ export async function syncTask(task) {
   try { await parent.sync(); } finally { await parent.close(); }
 }
 async function optional(directory, name) {
-  try { return await privateJSON(join(directory, name)); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  try {
+    const value = await privateJSON(join(directory, name));
+    // Only ENOENT means absent. A present JSON null/false/array is corrupt
+    // evidence, not permission to treat an interrupted transaction as unclaimed.
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid admission record; retain evidence');
+    return value;
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 function validateIntent(task, value) {
   if (!keys(value, ['version', 'task', 'attempt', 'nonce', 'host', 'namespace', 'runtime', 'fingerprint', 'planHash', 'briefHash', 'argv', 'group', 'recordedAt'])
@@ -120,11 +125,21 @@ export async function admissionRecords(task) {
   }
   validateIntent(task, intent);
   if (task.remoteAdmission !== undefined && task.remoteAdmission !== 1) throw new Error('Unsupported task admission protocol');
+  // A crash before the manifest update may leave both bindings absent. Once
+  // either is present it must be exact; durable later stages require both.
+  if ((task.nonce !== undefined && task.nonce !== intent.nonce)
+    || ((task.nonce !== undefined) !== (task.remoteAdmission === 1))
+    || ((receipt || complete) && (task.remoteAdmission !== 1 || task.nonce !== intent.nonce))) {
+    throw new Error('Admission manifest binding changed; retain evidence');
+  }
   if (receipt) validateReceipt(intent, receipt);
   if (complete && (!receipt || !keys(complete, ['version', 'task', 'nonce', 'receiptHash', 'recordedAt'])
     || complete.version !== 1 || complete.task !== task.id || complete.nonce !== intent.nonce
     || complete.receiptHash !== recordHash(receipt) || !time(complete.recordedAt))) throw new Error('Invalid admission completion record; retain evidence');
-  return { intent, receipt, complete };
+  const submission = await optional(task.directory, 'submission.json');
+  if ((submission && (!keys(submission, ['nonce']) || submission.nonce !== intent.nonce || task.remoteAdmission !== 1))
+    || ((receipt || complete) && !submission)) throw new Error('Admission submission binding changed; retain evidence');
+  return { intent, receipt, complete, submission };
 }
 export async function assertAdmissionIdle(task, runtime) {
   // Cleanup sets closing only after its full idle gates. Removal may already

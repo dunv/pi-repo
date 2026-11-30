@@ -9,7 +9,8 @@ import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace } from './workspace.mjs';
 import { withTaskLock } from './lock.mjs';
 import { admissionRecords } from './admission-records.mjs';
-import { HOST_PROTOCOL, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, HostProtocolError, decodeJSON, validateRequest,
+import { inspectAdmission } from './admission.mjs';
+import { HOST_PROTOCOL, HOST_OPERATIONS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, HostProtocolError, decodeJSON, validateRequest,
   validateResponse, sameHost, keys } from './host-protocol.mjs';
 
 export async function loadHostContext(path) {
@@ -26,7 +27,7 @@ export async function loadHostContext(path) {
   if (!config) throw new HostProtocolError('UNAVAILABLE');
   const runtime = await runtimeFrom(cfg.runtime);
   if (runtime.disposableProtocol !== 1 || runtime.containmentProtocol !== 1 || runtime.home !== config.home) throw new HostProtocolError('UNAVAILABLE');
-  return { runtime, backend: new Backend(config), sourceRevision: cfg.sourceRevision, toolVersions: cfg.toolVersions };
+  return { runtime, runtimePath: cfg.runtime, backend: new Backend(config), sourceRevision: cfg.sourceRevision, toolVersions: cfg.toolVersions };
 }
 function projectedStatus(task, row) {
   return { task: task.id, attempt: task.attempt ?? null, nonce: task.nonce, phase: row?.phase ?? 'ABSENT',
@@ -51,15 +52,22 @@ export async function dispatchHostRequest(request, context) {
       environmentProtocol: runtime.environmentProtocol,
       environments: entries.map(e => ({ id: e.id, capabilities: e.capabilities, verificationProfiles: e.verificationProfiles,
         isolation: e.isolation, routes: e.routes ?? null })),
-      workerSlice: runtime.workerSlice ?? null, operations: ['describe', 'status', 'log'], remoteExecution: false, readinessVerified: false };
+      workerSlice: runtime.workerSlice ?? null, operations: HOST_OPERATIONS, remoteExecution: false, readinessVerified: false };
+  } else if (request.operation === 'inspect-admission') {
+    try {
+      result = await inspectAdmission(context.runtimePath, { task: request.task, expectedHost: request.expectedHost,
+        ...(request.nonce === undefined ? {} : { nonce: request.nonce }) }, { backend });
+    } catch (error) {
+      throw new HostProtocolError(error.code === 'HOST_MISMATCH' ? 'HOST_MISMATCH' : 'UNAVAILABLE');
+    }
   } else {
     result = await withTaskLock(runtime, request.task, true, async () => {
       const task = await loadWorkspace(runtime, request.task);
       // No fabricated affinity for legacy local manifests, and never interpret
       // remote path/cgroup evidence here or return other users' backend rows.
       if (!sameHost(task.executionHost, host)) throw new HostProtocolError('HOST_MISMATCH');
-      // Protocol v1 has no admission-uncertainty payload. Do not project an
-      // unfinished one-shot transaction as ordinary ABSENT/current task status.
+      // Ordinary status/log have no admission-uncertainty payload. Use the
+      // dedicated inspector; never project an unfinished transaction as ABSENT.
       if (task.remoteAdmission !== undefined || await admissionRecords(task)) throw new HostProtocolError('UNAVAILABLE');
       if (task.namespace !== backend.config.namespace || task.nonce !== request.nonce || (task.attempt ?? null) !== request.attempt) {
         throw new HostProtocolError('STALE_ATTEMPT');

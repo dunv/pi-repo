@@ -42,7 +42,10 @@ The runner reads one JSON document from stdin through EOF, up to **8192 bytes**,
 and emits one JSON response plus newline, at most **1 MiB**. Unknown fields,
 versions, operations and malformed identifiers are refused. No request can select
 a command, runtime/config path, source path, backend namespace or arbitrary log.
-The only accepted operations are `describe`, `status` and `log`.
+Protocol **2** accepts only `describe`, `status`, `log` and `inspect-admission`.
+The former protocol-1 pilot is refused before loading context: its clients cannot
+validate admission uncertainty. This version is independent of environment v1/v2
+and the internal `remoteAdmissionProtocol: 1` opt-in.
 
 `operator.json` must be a user-owned private regular file (0600, no leaf symlink,
 at most 1 MiB), chosen by the fixed wrapper, never by request data. It contains
@@ -50,7 +53,7 @@ only non-secret metadata:
 
 ```json
 {
-  "protocol": 1,
+  "protocol": 2,
   "runtime": "/immutable/delegate-runtime.json",
   "pueue": {
     "binary": "/immutable/bin/pueue",
@@ -77,7 +80,7 @@ those separately reviewed execution boundaries.
 
 ## Requests and host affinity
 
-Every request has `protocol: 1`, a fresh full UUID `requestId` and `operation`.
+Every request has `protocol: 2`, a fresh full UUID `requestId` and `operation`.
 `describe` optionally takes `expectedHost`; task operations require it. A host is
 `{version: 1, id, machineIdSha256}`, identical to the existing task execution-host
 descriptor. Machine identity is independent of the provider/model and is not a
@@ -85,8 +88,8 @@ replacement for SSH host-key verification.
 
 `describe` returns actual host identity, declared source/tools, validated
 environment capabilities/isolation/profile names/routes, optional worker slice and
-only the three supported operations. It always says `remoteExecution: false` and
-`readinessVerified: false`. It makes no backend connection or model/auth call, so
+only the four supported read-only operations. It always says
+`remoteExecution: false` and `readinessVerified: false`. It makes no backend connection or model/auth call, so
 it can describe configured but unavailable infrastructure. V1 and v2 are reported
 truthfully, never silently upgraded. No launcher paths or raw runtime are returned.
 
@@ -119,12 +122,42 @@ work. Backend identity is rechecked after reading to detect numeric-ID replaceme
 this is not a cure for all Pueue maintenance races. Never destructively maintain
 an active backend. Backend history and full logs are not removed or capped here.
 
-This pilot addresses only tasks with a recorded current submission. A missing
-nonce/admission reply is **not** repaired by inventing one or sending a new submit.
-A separate [internal admission pilot](admission.md) implements durable queue
-fencing and read-only inspection, but no SSH admission/recovery operation exists.
-Protocol v1 status/log therefore refuse admission-managed workspaces rather than
-projecting an unfinished transaction as an ordinary absent job.
+Ordinary `status`/`log` address tasks with a recorded current submission and
+refuse admission-managed workspaces. Use `inspect-admission` for those tasks;
+never project an unfinished transaction as an ordinary absent job.
+
+### Admission inspection and reconnect contract
+
+`inspect-admission` requires `task` and pinned `expectedHost`, with optional
+`nonce`. It accepts no `attempt` (only initial admission is supported), command,
+path or recovery action. Omitting the nonce lets a controller recover it from the
+durable intent after a lost reply, even before the manifest update. Supplying it
+requires an exact match. This is an evidence query, never a repeated submit.
+
+The result binds task/initial attempt/nonce and execution host, and separates:
+
+- `recordStage`: `INTENT_RECORDED`, `RECEIPT_RECORDED` or `ADMISSION_RECORDED`.
+  These describe existing durable records, not whether an unrecorded queue action
+  happened. They never authorize advancing the transaction.
+- `admission`: `UNCERTAIN` unless a valid completion marker exists; `CONFIRMED`
+  means the admission transaction only, not worker success.
+- `phase`, optional `id`/`exitCode`: currently bound backend evidence. A missing
+  row gives `ADMISSION_UNKNOWN` for an incomplete transaction, otherwise `ABSENT`.
+  Unavailable/corrupt backend evidence returns `UNAVAILABLE`, not absence. KILLED,
+  LOCKED and UNKNOWN keep their uncertainty; no exit code is inferred.
+- `manifestBound` / `submissionBound`: presence of matching manifest/submission
+  bindings. They may be absent at early crash windows. Contradictory bindings,
+  partial JSON, replaced receipt IDs and missing later-stage prerequisites refuse.
+- `receiptVerified`: a durable receipt matches a currently present backend row.
+  `runtimeMatches`: the current configured runtime path/bytes match the intent.
+  Neither field verifies stopped descendants or model readiness.
+- `accepted: false`, `recovery: "INSPECT_ONLY"`: no replay, record repair, queue
+  mutation, collection or cleanup permission is granted by this query.
+
+Reconnect by querying the same host/task and, once known, the same nonce. Keep
+incomplete transactions and their evidence intact. There is no reconciliation
+mutation API: do not fabricate a receipt/marker, delete intent, enqueue a stashed
+job or recreate work locally. Remote availability is not fallback authorization.
 
 ## Response validation and errors
 
@@ -170,8 +203,9 @@ shared locks, schema/size/host binding, stale attempts, active/unknown/killed/ab
 phases, log offsets, duplicate/replaced backend IDs, symlink refusal, sanitized
 errors and no retries. No live SSH daemon, model, existing task or system is used.
 
-Next: integrate the internal one-shot admission API with an explicit recovery/
-status protocol, then bounded exact source/result transfer and local review mirrors. Expose
+Next: bounded exact source/result transfer, replay-safe preparation, local review
+mirrors and same-host revisions/guarded cleanup. Incomplete admission remains
+inspect-only; any reconciliation mutation needs a separate reviewed contract. Expose
 no model-facing remote choice until the complete lifecycle/isolation is verified.
 Publication, source-pin changes, re-preparation of v2 policy seals and deployment
 remain separate. This slice changes no Nix configuration or production source pin.

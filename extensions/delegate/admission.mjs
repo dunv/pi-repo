@@ -110,8 +110,10 @@ export async function inspectAdmission(runtimePath, input, { backend }) {
       return { task: task.id, attempt: null, nonce: records.intent.nonce, executionHost: host,
         admission: records.complete ? 'CONFIRMED' : 'UNCERTAIN', phase: row?.phase ?? (records.complete ? 'ABSENT' : 'ADMISSION_UNKNOWN'),
         ...(row ? { id: row.id } : {}), ...(row?.exitCode === undefined ? {} : { exitCode: row.exitCode }),
+        recordStage: records.complete ? 'ADMISSION_RECORDED' : receipt ? 'RECEIPT_RECORDED' : 'INTENT_RECORDED',
+        manifestBound: task.remoteAdmission === 1 && task.nonce === records.intent.nonce, submissionBound: !!records.submission,
         receiptVerified: !!receipt && !!row, runtimeMatches: records.intent.runtime.path === runtimePath
-          && records.intent.runtime.sha256 === digest(await readFile(runtimePath)), accepted: false };
+          && records.intent.runtime.sha256 === digest(await readFile(runtimePath)), accepted: false, recovery: 'INSPECT_ONLY' };
     });
   } catch (error) { throw error instanceof AdmissionError ? error : new AdmissionError('UNAVAILABLE'); }
 }

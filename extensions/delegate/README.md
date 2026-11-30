@@ -210,12 +210,14 @@ Unavailable hosts block work; they never authorize local fallback or replay.
 Results collected for local review are not a workspace migration.
 
 **Remote execution is not available through tools.** A source-only
-[read-only host protocol pilot](host-protocol.md) implements describe/status/log
-and a fixed SSH client, without installing an endpoint or enabling submission.
-All current tools still operate locally. A separate [internal one-shot admission
-pilot](admission.md) adds fsynced claims, shared two-slot grouping and runtime/plan
-seals for existing v2 workspaces, but no SSH submit/recovery operation, source
-transfer or live opt-in. Incomplete transactions deliberately block handoff.
+[read-only host protocol pilot](host-protocol.md) version 2 implements
+describe/status/log and `inspect-admission` through a fixed SSH client, without
+installing an endpoint or enabling submission. All current tools still operate
+locally. A separate [internal one-shot admission pilot](admission.md) adds fsynced
+claims, shared two-slot grouping and runtime/plan seals for existing v2 workspaces,
+but no SSH submit/recovery mutation, source transfer or live opt-in. Its inspector
+reports durable milestones independently from current queue phase; incomplete
+transactions deliberately block handoff without automatic repair or replay.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.
 

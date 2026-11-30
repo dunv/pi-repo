@@ -1,10 +1,10 @@
 # Internal one-shot admission pilot
 
-**Source API only; not an available remote execution feature.** No submit/recovery
-operation is added to the SSH protocol, no host selector is exposed to models,
-and no Nix source pin, policy approval or service is changed. The existing
-[read-only host protocol](host-protocol.md) stays read-only and refuses these
-admission-managed tasks until an adequate recovery/status payload is integrated.
+**Source implementation only; not an available remote execution feature.** No
+submit/recovery mutation is added to SSH, no host selector is exposed to models,
+and no Nix source pin, policy approval or service is changed. The
+[read-only host protocol](host-protocol.md) version 2 exposes `inspect-admission`
+for retained evidence; ordinary status/log still refuse admission-managed tasks.
 Do not enable a live runtime merely because the model-free tests pass.
 
 ## Scope and interfaces
@@ -38,6 +38,8 @@ required rather than silently handing them to local session-based submission.
 Inspection input is `{task, expectedHost, nonce?}`. It uses a shared task lock and
 can recover the nonce from the intent even if a crash preceded the task-manifest
 update. It never writes a receipt, repairs metadata or repeats a queue action.
+The SSH `inspect-admission` operation calls this same API using the fixed trusted
+runtime/backend, with a strictly validated, path-free evidence projection.
 
 ## Dedicated queue and lock order
 
@@ -143,10 +145,22 @@ reviewed, explicitly authorized operation. This limitation is a gate before a
 live submit endpoint, not a claim of operational readiness.
 
 `inspectAdmission` distinguishes CONFIRMED/UNCERTAIN admission from the current
-queue phase, and reports whether the receipt/current backend identity and runtime
-hash agree. An absent row with incomplete intent is ADMISSION_UNKNOWN, never an
-inferred exit. It does not establish stopped descendants, provider outcome,
-publication success, acceptance or retry permission.
+queue phase. `recordStage` reports INTENT_RECORDED, RECEIPT_RECORDED or
+ADMISSION_RECORDED, not a claim that a subsequent action did or did not happen.
+`manifestBound` / `submissionBound` report the matching early-stage bindings;
+receipt/complete records require both. Altered manifest nonces, removed annotations,
+wrong/missing later-stage submissions and contradictory records fail closed in the
+shared record validator used by inspection, launch and idle/cleanup checks. Only
+ENOENT means absent: present JSON null, false, arrays or other non-object values
+are corrupt records, never an unclaimed transaction.
+
+`receiptVerified` requires the receipt to match a currently present backend row;
+`runtimeMatches` compares the exact current runtime path/bytes. An absent row with
+incomplete intent is ADMISSION_UNKNOWN, never an inferred exit. Backend failure
+returns an error, not absence. Results always say `accepted: false` and
+`recovery: "INSPECT_ONLY"`. They do not establish stopped descendants, provider
+outcome, publication success, acceptance or retry/cleanup permission. Reconnect
+using the original host/task and recovered nonce, without any mutation replay.
 
 ## Review/cleanup protection
 
@@ -172,6 +186,7 @@ missing bindings, and normal/interrupted cleanup. No real daemon, worker, model,
 SSH request or system activation is used.
 
 Before deployment: finish source/result transfer, replay-safe task preparation,
-explicit recovery/status protocol, same-host revisions, remote v2 provisioning,
-and actual scope/resource/auth smoke verification. This internal API does not
-close those gates or authorize publication/pinning/activation.
+same-host revisions/guarded cleanup, remote v2 provisioning, and actual
+scope/resource/auth smoke verification. Incomplete transactions remain inspect-only;
+any recovery mutation still requires its own reviewed/authorized contract. This
+internal API does not close those gates or authorize publication/pinning/activation.

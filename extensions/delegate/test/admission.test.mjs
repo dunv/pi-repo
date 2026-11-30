@@ -14,6 +14,9 @@ import { INTENT, RECEIPT, COMPLETE, durableRecord, admissionRecords, admissionGr
 import { withTaskLock, withAdmissionLock } from '../lock.mjs';
 import { assertWorkspaceIdle, cleanupWorkspace } from '../workspace.mjs';
 import { scopedRun } from '../scope.mjs';
+import { dispatchHostRequest, handleHostInput } from '../host-runner.mjs';
+import { HOST_PROTOCOL, validateRequest, validateResponse } from '../host-protocol.mjs';
+import { requestHost } from '../host-client.mjs';
 
 const executable = name => execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
 async function fixture(fn) {
@@ -307,4 +310,129 @@ test('normal cleanup preserves host lock metadata; interrupted closing cleanup c
     assert.equal(await readFile(f.who.file, 'utf8'), 'parent');
     await assert.rejects(f.admit()); assert.equal(count(f, 'add'), 1);
   });
+});
+
+const inspectRequest = f => ({ protocol: HOST_PROTOCOL, requestId: randomUUID(), operation: 'inspect-admission',
+  task: f.task.id, expectedHost: f.task.executionHost });
+const hostContext = f => ({ runtime: f.runtime, runtimePath: f.runtimePath, backend: f.backend });
+
+test('wire inspection distinguishes durable stages from queue phases across all admission crash windows', async () => {
+  for (const stage of ['intent', 'add-before', 'add-after', 'enqueue-before', 'enqueue-after', 'status-after-enqueue', 'locked-after-enqueue', 'complete']) await fixture(async f => {
+    if (stage === 'intent') await seedIntent(f);
+    else if (stage === 'complete') await f.admit();
+    else { f.fail(stage); await assert.rejects(f.admit(), e => e.code === 'ADMISSION_UNKNOWN'); f.fail(undefined); }
+    const before = { adds: count(f, 'add'), enqueues: count(f, 'enqueue'), manifest: await readFile(join(f.task.directory, 'task.json'), 'utf8') };
+    const req = inspectRequest(f), reply = await dispatchHostRequest(req, hostContext(f));
+    validateResponse(reply, req);
+    const status = reply.result, complete = stage === 'complete', receipt = !['intent', 'add-before', 'add-after'].includes(stage);
+    assert.equal(status.admission, complete ? 'CONFIRMED' : 'UNCERTAIN');
+    assert.equal(status.recordStage, complete ? 'ADMISSION_RECORDED' : receipt ? 'RECEIPT_RECORDED' : 'INTENT_RECORDED');
+    assert.equal(status.manifestBound, stage !== 'intent'); assert.equal(status.submissionBound, stage !== 'intent');
+    assert.equal(status.recovery, 'INSPECT_ONLY'); assert.equal(status.accepted, false);
+    assert.equal(status.nonce, f.input.nonce); assert.equal(status.runtimeMatches, true);
+    if (['intent', 'add-before'].includes(stage)) { assert.equal(status.phase, 'ADMISSION_UNKNOWN'); assert.equal(status.id, undefined); }
+    if (stage === 'locked-after-enqueue') assert.equal(status.phase, 'LOCKED');
+    const pinned = { ...req, nonce: f.input.nonce };
+    validateResponse(await dispatchHostRequest(pinned, hostContext(f)), pinned);
+    assert.equal(count(f, 'add'), before.adds); assert.equal(count(f, 'enqueue'), before.enqueues);
+    assert.equal(await readFile(join(f.task.directory, 'task.json'), 'utf8'), before.manifest);
+    assert.doesNotMatch(JSON.stringify(reply), /SECRET|argv|runtime.json|worktree|briefHash/);
+  });
+});
+
+test('inspection preserves absence, restored KILLED and terminal evidence without authorizing reconciliation', async () => {
+  for (const complete of [false, true]) await fixture(async f => {
+    if (!complete) f.fail('enqueue-after');
+    if (complete) await f.admit(); else await assert.rejects(f.admit());
+    f.fail(undefined);
+    for (const status of [{ Done: { result: 'Killed' } }, { Done: { result: { Failed: 9 } } }, { Done: { result: 'Success' } }, { unknown: {} }]) {
+      f.rows[42].status = status;
+      const req = inspectRequest(f), reply = await dispatchHostRequest(req, hostContext(f));
+      validateResponse(reply, req);
+      assert.equal(reply.result.admission, complete ? 'CONFIRMED' : 'UNCERTAIN');
+      assert.equal(reply.result.recovery, 'INSPECT_ONLY');
+      if (status.Done?.result === 'Killed') { assert.equal(reply.result.phase, 'KILLED'); assert.equal(reply.result.exitCode, undefined); }
+    }
+    delete f.rows[42];
+    const req = inspectRequest(f), reply = await dispatchHostRequest(req, hostContext(f));
+    validateResponse(reply, req);
+    assert.equal(reply.result.phase, complete ? 'ABSENT' : 'ADMISSION_UNKNOWN');
+    assert.equal(reply.result.receiptVerified, false); assert.equal(reply.result.exitCode, undefined);
+    assert.equal(count(f, 'add'), 1); assert.equal(count(f, 'enqueue'), 1);
+  });
+});
+
+test('inspection fails closed on corrupt manifest/submission bindings and unavailable backend', async () => {
+  for (const mode of ['nonce', 'annotation', 'submission-missing', 'submission-wrong', 'submission-extra', 'backend']) await fixture(async f => {
+    await f.admit();
+    const task = await json(join(f.task.directory, 'task.json'));
+    if (mode === 'nonce') await writeTask({ ...task, nonce: randomUUID() });
+    if (mode === 'annotation') { delete task.remoteAdmission; await writeTask(task); }
+    if (mode === 'submission-missing') await rm(join(task.directory, 'submission.json'));
+    if (mode.startsWith('submission-') && mode !== 'submission-missing') await writeFile(join(task.directory, 'submission.json'),
+      JSON.stringify(mode === 'submission-wrong' ? { nonce: randomUUID() } : { nonce: task.nonce, extra: true }), { mode: 0o600 });
+    if (mode === 'backend') f.fail('status-after-enqueue');
+    else {
+      const changed = await json(join(f.task.directory, 'task.json'));
+      await assert.rejects(assertAdmissionLaunch(changed, f.runtimePath, f.runtime), /binding changed/);
+      await assert.rejects(assertWorkspaceIdle(changed, f.runtime, f.observe), /binding changed/);
+    }
+    const result = JSON.parse(await handleHostInput(JSON.stringify(inspectRequest(f)), async () => hostContext(f)));
+    assert.equal(result.ok, false); assert.equal(result.error.code, 'UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(result), /SECRET|\/tmp\//);
+    assert.equal(count(f, 'add'), 1); assert.equal(count(f, 'enqueue'), 1);
+  });
+});
+
+test('inspection schemas bind host/task/nonce and reject invented completion or recovery authority', () => fixture(async f => {
+  await seedIntent(f);
+  const req = inspectRequest(f), reply = await dispatchHostRequest(req, hostContext(f));
+  for (const changes of [{ protocol: 1 }, { attempt: null }, { nonce: [f.input.nonce] }, { argv: [] }, { nonce: null }]) {
+    assert.throws(() => validateRequest({ ...req, ...changes }), /INVALID_REQUEST/);
+  }
+  for (const mutate of [
+    r => { r.task = randomUUID(); }, r => { r.nonce = randomUUID(); }, r => { r.executionHost.id = 'different'; },
+    r => { r.admission = 'CONFIRMED'; }, r => { r.phase = 'ABSENT'; }, r => { r.receiptVerified = true; },
+    r => { r.recovery = 'RETRY'; }, r => { r.accepted = true; }, r => { r.stopped = true; },
+    r => { r.exitCode = 0; }, r => { r.recordStage = 'RECEIPT_RECORDED'; },
+    r => { r.submissionBound = true; },
+  ]) {
+    const altered = structuredClone(reply); mutate(altered.result);
+    assert.throws(() => validateResponse(altered, { ...req, nonce: f.input.nonce }), /INVALID_RESPONSE/);
+  }
+  const before = count(f, 'status');
+  await assert.rejects(dispatchHostRequest({ ...req, expectedHost: { ...req.expectedHost, id: 'foreign' } }, hostContext(f)), /HOST_MISMATCH/);
+  assert.equal(count(f, 'status'), before);
+  await assert.rejects(dispatchHostRequest({ ...req, nonce: randomUUID() }, hostContext(f)), /UNAVAILABLE/);
+}));
+
+test('fake SSH inspection recovers the intent nonce before manifest update without any queue mutation', () => fixture(async f => {
+  await seedIntent(f);
+  const binary = join(f.dir, 'pueue'), ssh = join(f.dir, 'ssh'), cfg = join(f.dir, 'operator.json');
+  await writeFile(binary, `#!${process.execPath}\nif(process.argv.includes('--version'))console.log('pueue 4.0.4');else if(process.argv.includes('status'))console.log('{"tasks":{}}');else process.exitCode=99;\n`, { mode: 0o700 });
+  await writeFile(cfg, JSON.stringify({ protocol: HOST_PROTOCOL, runtime: f.runtimePath,
+    pueue: { ...f.backend.config, binary }, sourceRevision: 'a'.repeat(40), toolVersions: { pi: '1.3.0', claude: '2.1.306', pueue: '4.0.4' } }), { mode: 0o600 });
+  const runner = new URL('../host-runner.mjs', import.meta.url).pathname;
+  await writeFile(ssh, `#!${process.execPath}\nconst fs=require('node:fs');const r=require('node:child_process').spawnSync(process.execPath,[${JSON.stringify(runner)},${JSON.stringify(cfg)}],{input:fs.readFileSync(0),encoding:'utf8',env:process.env});process.stdout.write(r.stdout||'');process.exitCode=r.status??1;\n`, { mode: 0o700 });
+  const config = { ssh, target: 'fixture-host', runner: '/fixed/runner', operatorConfig: cfg, home: f.dir, path: process.env.PATH, expectedHost: f.task.executionHost };
+  const reply = await requestHost(config, inspectRequest(f));
+  assert.equal(reply.result.nonce, f.input.nonce); assert.equal(reply.result.phase, 'ADMISSION_UNKNOWN');
+  assert.equal(reply.result.manifestBound, false); assert.equal(reply.result.submissionBound, false);
+  assert.equal(count(f, 'add'), 0); assert.equal(count(f, 'enqueue'), 0);
+}));
+
+test('present non-object JSON records are corruption, never an absent or unclaimed transaction', async () => {
+  for (const name of [INTENT, RECEIPT, COMPLETE, 'submission.json']) {
+    for (const text of ['null', 'false', '[]', '0', '""']) await fixture(async f => {
+      if (name !== INTENT) await seedIntent(f);
+      await writeFile(join(f.task.directory, name), text, { mode: 0o600 });
+      await assert.rejects(admissionRecords(f.task), /Invalid admission record/);
+      await assert.rejects(f.inspect(), e => e.code === 'UNAVAILABLE');
+      await assert.rejects(f.admit(), e => e.code === 'UNAVAILABLE');
+      await assert.rejects(assertAdmissionLaunch(f.task, f.runtimePath, f.runtime), /Invalid admission record/);
+      await assert.rejects(assertWorkspaceIdle(f.task, f.runtime, f.observe), /Invalid admission record/);
+      assert.equal(await readFile(join(f.task.directory, name), 'utf8'), text);
+      assert.equal(count(f, 'add'), 0); assert.equal(count(f, 'enqueue'), 0);
+    });
+  }
 });
