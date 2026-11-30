@@ -8,9 +8,11 @@ transfer. A separate [internal admission pilot](admission.md) fences one-shot qu
 actions for existing v2 workspaces; only its read-only evidence inspector is exposed
 by the protocol. The [bounded source/preparation pilot](source-transfer.md) adds
 internal snapshot/import APIs with permanent replay fences, not an SSH upload or
-prepare endpoint. Incomplete transactions remain inspect-only, without recovery
-mutation. Updating tools or installing
-Pueue alone does not enable delegation. Do not expose a remote choice in tools
+prepare endpoint. An [internal result-transfer pilot](result-transfer.md) adds
+complete content export and inert review mirrors for initial fully admitted no-check
+tasks, not an SSH collection endpoint or support for revisions/check-bearing tasks.
+Incomplete transactions remain inspect-only, without recovery mutation. Updating
+tools or installing Pueue alone does not enable delegation. Do not expose a remote choice in tools
 until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.
 
@@ -122,7 +124,9 @@ All source must be appropriate for disclosure to the selected execution host.
 
 The [source-only pilot](source-transfer.md) implements bounded raw snapshots and
 one-shot preparation for a conservative subset of repositories. It is not yet
-wired to SSH/controller tools or result import, revisions and remote cleanup.
+wired to SSH/controller tools, revisions or remote cleanup. Initial no-check
+result export/import is separately implemented by the internal
+[result-transfer pilot](result-transfer.md); it does not enable the remote workflow.
 
 Use a bounded explicit file/object manifest rather than unrestricted archive
 extraction. Validate counts/bytes, duplicate names, relative paths, executable

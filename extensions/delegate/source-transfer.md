@@ -200,9 +200,13 @@ interrupted import, permanent ID/nonce fences, wrong host/routes/runtime, change
 records and integration with fake one-shot Pueue admission. No live SSH/provider,
 model, Nix/toolchain setup or service action is involved.
 
-Next: complete result export/import with isolated local review mirrors; define
-same-host revisions and guarded two-sided cleanup; only then expose a separately
-bounded authenticated upload/preparation/submission protocol and model tools.
+An [internal result-transfer pilot](result-transfer.md) now exports initial,
+fully admitted no-check tasks and materializes inert local review mirrors. It
+retains transport/core/local-inode identities separately and refuses unsupported
+checks/revisions rather than exporting partial evidence. It is not an SSH endpoint.
+Next: same-host revisions, check-bearing result contracts and guarded two-sided
+cleanup; only then expose a separately bounded authenticated
+upload/preparation/submission/collection protocol and model tools.
 The existing 8 KiB read-only protocol must not be repurposed to accept this payload
 implicitly. Remote v2 provisioning/approval, source publication/pins, activation
 and bounded live smoke tests keep their separate authorization gates.

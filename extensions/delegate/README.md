@@ -220,9 +220,13 @@ reports durable milestones independently from current queue phase; incomplete
 transactions deliberately block handoff without automatic repair or replay.
 [Bounded source/preparation APIs](source-transfer.md) now export exact raw baselines
 and import them into dedicated host-local repositories, with permanent task/nonce
-fences and inspect-only crash evidence. They remain internal: no SSH upload, model
-host choice, result mirrors, revisions or dedicated remote cleanup is exposed.
-Unsupported control paths (including `.agents`) refuse rather than being omitted.
+fences and inspect-only crash evidence. The internal [result-transfer
+pilot](result-transfer.md) exports fully admitted initial no-check task results
+into inert local review mirrors, with independent origin mapping and source drift
+checks. It is not a runnable workspace or integration/cleanup authority.
+No SSH upload/collect, model host choice, revisions, check-bearing results or
+dedicated remote cleanup is exposed. Unsupported control paths (including `.agents`)
+refuse rather than being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.
 
