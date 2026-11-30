@@ -204,9 +204,15 @@ An [internal result-transfer pilot](result-transfer.md) now exports initial,
 fully admitted no-check tasks and materializes inert local review mirrors. It
 retains transport/core/local-inode identities separately and refuses unsupported
 checks/revisions rather than exporting partial evidence. It is not an SSH endpoint.
-Next: same-host revisions, check-bearing result contracts and guarded two-sided
-cleanup; only then expose a separately bounded authenticated
-upload/preparation/submission/collection protocol and model tools.
+Initial no-check tasks also have separately guarded [local mirror
+cleanup](mirror-cleanup.md) and [remote repository/task cleanup](remote-cleanup.md).
+The latter retains verified closing bindings while querying current host-local
+liveness; it never repairs incomplete preparation/admission. Its raw unchanged-main
+check `verifyCleanSourceHead` verifies HEAD/index/file trees without doubling a
+large original HEAD into a transport payload. Public transfer limits are unchanged.
+Next: same-host revisions and check-bearing lifecycle/results; only then expose a
+separately bounded authenticated upload/preparation/submission/collection/cleanup
+protocol and model tools.
 The existing 8 KiB read-only protocol must not be repurposed to accept this payload
 implicitly. Remote v2 provisioning/approval, source publication/pins, activation
 and bounded live smoke tests keep their separate authorization gates.

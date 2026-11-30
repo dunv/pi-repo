@@ -12,10 +12,12 @@ prepare endpoint. An [internal result-transfer pilot](result-transfer.md) adds
 complete content export and inert review mirrors for initial fully admitted no-check
 tasks, not an SSH collection endpoint or support for revisions/check-bearing tasks.
 [Local mirror cleanup](mirror-cleanup.md) is separately guarded and carries no
-remote cleanup authority. Remote repository/task cleanup remains unimplemented.
-Incomplete transactions remain inspect-only, without recovery mutation. Updating
-tools or installing Pueue alone does not enable delegation. Do not expose a remote choice in tools
-until its entire lifecycle is implemented and tested. Existing environments and
+remote cleanup authority. The [dedicated remote cleanup pilot](remote-cleanup.md)
+now supports fully prepared/admitted initial no-check tasks, including explicitly
+requested closing-subset completion with current backend/scope guards. Incomplete
+preparation/admission remains inspect-only; closing is not a reconciliation shortcut.
+Updating tools or installing Pueue alone does not enable delegation. Do not expose
+a remote choice in tools until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.
 
 ## Goal and deployment boundary
@@ -126,9 +128,10 @@ All source must be appropriate for disclosure to the selected execution host.
 
 The [source-only pilot](source-transfer.md) implements bounded raw snapshots and
 one-shot preparation for a conservative subset of repositories. It is not yet
-wired to SSH/controller tools, revisions or remote cleanup. Initial no-check
-result export/import is separately implemented by the internal
-[result-transfer pilot](result-transfer.md); it does not enable the remote workflow.
+wired to SSH/controller tools or revisions. Initial no-check result export/import
+is separately implemented by the internal [result-transfer pilot](result-transfer.md),
+with independent [local mirror](mirror-cleanup.md) and [remote repository/task
+cleanup](remote-cleanup.md) APIs. These do not enable the remote workflow.
 
 Use a bounded explicit file/object manifest rather than unrestricted archive
 extraction. Validate counts/bytes, duplicate names, relative paths, executable

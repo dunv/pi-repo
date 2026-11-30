@@ -120,6 +120,14 @@ export function validateReceipt(intent, value) {
 export async function admissionRecords(task) {
   const intent = await optional(task.directory, INTENT);
   const receipt = await optional(task.directory, RECEIPT), complete = await optional(task.directory, COMPLETE);
+  const submission = await optional(task.directory, 'submission.json');
+  return validateAdmissionRecords(task, { intent, receipt, complete, submission });
+}
+// Pure binding validation, also used for evidence retained inside an already
+// authorized closing transaction. Copies are never historical liveness proof.
+export function validateAdmissionRecords(task, records) {
+  if (!keys(records, ['intent', 'receipt', 'complete', 'submission'])) throw new Error('Invalid admission evidence');
+  const { intent, receipt, complete, submission } = records;
   if (!intent) {
     if (receipt || complete || task.remoteAdmission !== undefined) throw new Error('Admission records have no intent; retain evidence');
     return null;
@@ -137,7 +145,6 @@ export async function admissionRecords(task) {
   if (complete && (!receipt || !keys(complete, ['version', 'task', 'nonce', 'receiptHash', 'recordedAt'])
     || complete.version !== 1 || complete.task !== task.id || complete.nonce !== intent.nonce
     || complete.receiptHash !== recordHash(receipt) || !time(complete.recordedAt))) throw new Error('Invalid admission completion record; retain evidence');
-  const submission = await optional(task.directory, 'submission.json');
   if ((submission && (!keys(submission, ['nonce']) || submission.nonce !== intent.nonce || task.remoteAdmission !== 1))
     || ((receipt || complete) && !submission)) throw new Error('Admission submission binding changed; retain evidence');
   return { intent, receipt, complete, submission };

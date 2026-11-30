@@ -279,6 +279,29 @@ export async function verifySourceBaseline(repo, runtime, source, head) {
       || [...second.blobs].some(([id, data]) => !data.equals(source.blobs.get(id)))) throw new Error('Imported source changed during preparation');
   } finally { await root.close(); }
 }
+// Verify an unchanged private original-HEAD checkout without serializing HEAD
+// twice as a transport snapshot (which would reject valid large imported heads).
+export async function verifyCleanSourceHead(repo, runtime, head) {
+  if (!oid(head) || await realpath(repo) !== repo
+    || utf8(await transportGit(runtime, repo, ['rev-parse', '--show-toplevel'])).trim() !== repo) fail();
+  const root = await open(repo, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const initial = await root.stat({ bigint: true }), first = await view(repo, runtime, root);
+    const commit = await transportGit(runtime, repo, ['cat-file', 'commit', head], undefined, SOURCE_LIMITS.commit);
+    const tree = sourceTrees(first.baseline).tree;
+    const indexFiles = utf8(first.index).split('\0').filter(Boolean).map(row => {
+      const m = /^H (100644|100755|120000) ([a-f0-9]{40}) 0\t(.+)$/.exec(row);
+      if (!m) fail(); return { path: m[3], mode: m[1], blob: m[2] };
+    });
+    const second = await view(repo, runtime, root), after = await lstat(repo, { bigint: true });
+    if (initial.uid !== BigInt(process.getuid()) || initial.ino !== after.ino || initial.dev !== after.dev || await realpath(repo) !== repo
+      || first.head !== head || second.head !== head || gitObjectId('commit', commit) !== head
+      || !commit.subarray(0, 46).equals(Buffer.from(`tree ${tree}\n`)) || sourceTrees(indexFiles).tree !== tree
+      || commit.length + first.baseline.reduce((n, e) => n + first.blobs.get(e.blob).length, 0) > SOURCE_LIMITS.bytes
+      || !first.index.equals(second.index) || !first.untracked.equals(second.untracked)
+      || JSON.stringify(first.stamps) !== JSON.stringify(second.stamps) || JSON.stringify(first.baseline) !== JSON.stringify(second.baseline)) fail();
+  } finally { await root.close(); }
+}
 export async function exportSourceSnapshot(repo, runtime) {
   if (await realpath(repo) !== repo || utf8(await transportGit(runtime, repo, ['rev-parse', '--show-toplevel'])).trim() !== repo) fail();
   const root = await open(repo, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);

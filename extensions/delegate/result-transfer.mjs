@@ -100,8 +100,14 @@ export async function exportRemoteResult(runtimePath, input, { observe, guard = 
     || !validHost(input.expectedHost) || typeof observe !== 'function') fail();
   // Copy before asynchronous work: caller mutations cannot retarget collection.
   const request = structuredClone(input), runtime = await runtimeFrom(runtimePath);
-  return withTaskLock(runtime, request.task, false, async () => {
-    const task = await loadWorkspace(runtime, request.task);
+  return withTaskLock(runtime, request.task, false, () => collectRemoteResultLocked(runtimePath, runtime, request, { observe, guard }));
+}
+// Trusted host lifecycle primitive. Caller MUST retain the exclusive task lock;
+// this is not a transport/model API and cannot be used as remote admission.
+export async function collectRemoteResultLocked(runtimePath, runtime, input, { observe, guard = () => {} }) {
+    if (!keys(input, ['task', 'expectedHost', 'expectedNonce']) || !isUUID(input.task) || !isUUID(input.expectedNonce)
+      || !validHost(input.expectedHost) || typeof observe !== 'function') fail();
+    const request = structuredClone(input), task = await loadWorkspace(runtime, request.task);
     if (task.remotePreparation !== 1 || task.remoteAdmission !== 1 || task.attempt !== undefined
       || task.nonce !== request.expectedNonce || !sameHost(task.executionHost, request.expectedHost)
       || !Array.isArray(task.checks) || task.checks.length || task.profile !== undefined) fail();
@@ -141,7 +147,6 @@ export async function exportRemoteResult(runtimePath, input, { observe, guard = 
     const text = JSON.stringify(result);
     if (Buffer.byteLength(text) + 82 > RESULT_LIMITS.envelope) fail();
     return { ...result, fingerprint: digest(text) };
-  });
 }
 
 // Capture this controller-local identity alongside the origin snapshot BEFORE

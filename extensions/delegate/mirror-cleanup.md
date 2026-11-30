@@ -96,15 +96,16 @@ Successful cleanup returns the exact removed mirror, disposition/summary,
 archive, retained source copy, global sweep or automatic deletion of sibling
 mirrors/locks. Required data must already have been kept by the caller.
 
-## Remaining remote boundary
+## Independent remote boundary
 
-This does not implement remote cleanup or make the overall workflow available.
-Remote cleanup owns a private main repository AND its worktrees plus task scratch.
-It must independently prove current backend/scope/host/runtime/result affinity,
-reject foreign refs/worktrees, preserve permanent preparation/nonce fences and
-keep sufficient verified evidence while those repositories/records are removed.
-Ordinary local `cleanupWorkspace` deliberately refuses remote-prepared tasks.
-Do not bypass it or use local mirror deletion as evidence of remote completion.
+This module does not implement remote cleanup or make the workflow available.
+The separate [internal remote cleanup pilot](remote-cleanup.md) owns initial
+fully admitted no-check tasks' private main repositories, worktrees and scratch.
+It independently checks current backend/scope/host/runtime/result affinity,
+foreign refs/worktrees and permanent preparation/nonce fences, retaining bindings
+while repositories/records are removed. Neither API is an SSH/model-facing endpoint.
+Ordinary local `cleanupWorkspace` still refuses remote-prepared tasks. Do not bypass
+it or use local mirror deletion as evidence of remote completion.
 
 ## Verification
 

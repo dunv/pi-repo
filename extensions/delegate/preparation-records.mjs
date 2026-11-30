@@ -33,6 +33,9 @@ export async function preparationRecord(directory, name, value) {
 }
 export async function preparationClaim(runtime, id) {
   const claim = await privateJSON(join(runtime.state, '.locks', preparationClaimName(id)));
+  return validatePreparationClaim(claim, id);
+}
+export function validatePreparationClaim(claim, id) {
   if (!keys(claim, ['version', 'task', 'nonce', 'host', 'requestHash', 'recordedAt']) || claim.version !== 1
     || claim.task !== id || !isUUID(claim.nonce) || !validHost(claim.host) || !hash(claim.requestHash) || !time(claim.recordedAt)) {
     throw new Error('Invalid permanent preparation claim; retain evidence');
@@ -41,6 +44,9 @@ export async function preparationClaim(runtime, id) {
 }
 export async function preparationIntent(directory, claim) {
   const intent = await privateJSON(join(directory, PREP_INTENT));
+  return validatePreparationIntent(intent, claim);
+}
+export function validatePreparationIntent(intent, claim) {
   if (!keys(intent, ['version', 'task', 'nonce', 'claimHash', 'runtime', 'sourceFingerprint', 'head', 'tree', 'recordedAt'])
     || intent.version !== 1 || intent.task !== claim.task || intent.nonce !== claim.nonce || intent.claimHash !== preparationHash(claim)
     || !keys(intent.runtime, ['path', 'sha256']) || typeof intent.runtime.path !== 'string' || !isAbsolute(intent.runtime.path)
@@ -57,14 +63,21 @@ export async function assertPreparationReady(task, runtime, runtimePath) {
   await assertNonceReservation(runtime, claim.nonce);
   const intent = await preparationIntent(task.directory, claim);
   const complete = await privateJSON(join(task.directory, PREP_COMPLETE));
+  validatePreparationRecords(task, { claim, intent, complete });
+  if (runtimePath !== undefined && (intent.runtime.path !== runtimePath || digest(await readFile(runtimePath)) !== intent.runtime.sha256)) {
+    throw new Error('Prepared runtime changed; no execution or fallback');
+  }
+  return { claim, intent, complete };
+}
+export function validatePreparationRecords(task, records) {
+  if (!keys(records, ['claim', 'intent', 'complete']) || task.remotePreparation !== 1) throw new Error('Invalid preparation evidence');
+  const { claim, intent, complete } = records;
+  validatePreparationClaim(claim, task.id); validatePreparationIntent(intent, claim);
   if (!sameHost(claim.host, task.executionHost) || !keys(complete, ['version', 'task', 'nonce', 'intentHash', 'taskHash', 'recordedAt'])
     || complete.version !== 1 || complete.task !== task.id || complete.nonce !== claim.nonce || !time(complete.recordedAt)
     || complete.intentHash !== preparationHash(intent) || complete.taskHash !== preparationTaskHash(task)
     || task.sourceFingerprint !== intent.sourceFingerprint || task.sourceHead !== intent.head || task.sourceTree !== intent.tree) {
     throw new Error('Incomplete or changed preparation binding; retain evidence, no execution or cleanup');
-  }
-  if (runtimePath !== undefined && (intent.runtime.path !== runtimePath || digest(await readFile(runtimePath)) !== intent.runtime.sha256)) {
-    throw new Error('Prepared runtime changed; no execution or fallback');
   }
   return { claim, intent, complete };
 }

@@ -129,9 +129,11 @@ prior import. Errors leave partial mirrors for inspection; absence of `review.js
 means no completed review materialization. No overwrite, import-resume, sweep or
 remote cleanup is added. [Explicit local mirror cleanup](mirror-cleanup.md) now
 validates exact retained content and the independent local identity; it does not
-handle incomplete imports or imply remote deletion. Revisions and remote cleanup
-remain separate implementation gates. Import success cannot authorize deleting
-remote evidence.
+handle incomplete imports or imply remote deletion. The separate [remote cleanup
+pilot](remote-cleanup.md) revalidates the host-owned initial workspace and current
+idle state independently; import success cannot authorize deleting remote evidence.
+Revisions, check-bearing lifecycle and authenticated controller transport remain
+implementation gates.
 
 ## Verification
 

@@ -226,9 +226,12 @@ into inert local review mirrors, with independent origin mapping and source drif
 checks. It is not a runnable workspace or integration authority.
 [Explicit local mirror cleanup](mirror-cleanup.md) validates retained result bytes,
 independent materialization identity and shared local locks; it never deletes remote
-source/task state. No SSH upload/collect, model host choice, revisions, check-bearing results or
-dedicated remote cleanup is exposed. Unsupported control paths (including `.agents`)
-refuse rather than being omitted.
+source/task state. A separate [internal remote cleanup pilot](remote-cleanup.md)
+owns initial tasks' private repositories/worktrees/scratch, retaining closing
+bindings for explicit interrupted completion and permanent preparation/nonce fences.
+No SSH upload/collect/cleanup, model host choice, revisions or check-bearing lifecycle
+is exposed. Unsupported control paths (including `.agents`) refuse rather than
+being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.
 

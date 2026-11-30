@@ -42,7 +42,10 @@ async function evidenceFor(task, attempt) {
   let evidence;
   try { evidence = await json(join(attemptDirectory(task, attempt), 'containment.json')); }
   catch { throw new Error('Worker scope evidence unavailable'); }
-  if (evidence.version !== 1 || evidence.task !== task.id || evidence.attempt !== (attempt ?? null)
+  return validateContainment(task, attempt, evidence);
+}
+export function validateContainment(task, attempt, evidence) {
+  if (!evidence || evidence.version !== 1 || evidence.task !== task.id || evidence.attempt !== (attempt ?? null)
     || evidence.scope !== scopeName(task.id, attempt) || !validPath(evidence.cgroup, evidence.scope)
     || !uuid.test(evidence.bootId) || !Number.isSafeInteger(evidence.inode) || !Number.isSafeInteger(evidence.device)) {
     throw new Error('Attempt containment identity mismatch');
@@ -60,7 +63,14 @@ export async function assertContained(task, attempt, fs = io) {
 }
 export async function assertStopped(task, attempt = task.attempt, fs = io) {
   await assertExecutionHost(task);
-  const evidence = await evidenceFor(task, attempt);
+  return assertStoppedEvidence(task, await evidenceFor(task, attempt), attempt, fs);
+}
+// A closing cleanup can retain validated original evidence after scratch files
+// disappear. This STILL queries current boot/cgroup liveness; it never replays
+// historical stopped=true observations or recreates containment records.
+export async function assertStoppedEvidence(task, value, attempt = task.attempt, fs = io) {
+  const evidence = validateContainment(task, attempt, structuredClone(value));
+  await assertExecutionHost(task);
   const currentBoot = (await fs.readFile(boot, 'utf8')).trim();
   if (!uuid.test(currentBoot)) throw new Error('Current boot identity unavailable');
   const sameBoot = currentBoot === evidence.bootId;
