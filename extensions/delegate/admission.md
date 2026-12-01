@@ -34,8 +34,9 @@ No deployed runtime enables this flag. Slice presence here is operator metadata,
 not verification that the actual systemd resource limits are configured. V1,
 missing/changed policy, stale source, unsupported routes and legacy work refuse.
 Admission-managed tasks are marked `remoteAdmission: 1`; the local revision helper
-refuses them before creating follow-up state. A future same-host revision API is
-required rather than silently handing them to local session-based submission.
+refuses them before creating follow-up state. The separate internal [first-revision admission API](remote-revision-admission.md)
+binds a prepared candidate without handing it to local session-based submission;
+revision results/cleanup and remote operator integration remain gates.
 
 Inspection input is `{task, expectedHost, nonce?}`. It uses a shared task lock and
 can recover the nonce from the intent even if a crash preceded the task-manifest

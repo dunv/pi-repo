@@ -12,7 +12,7 @@ import { loadWorkspace } from '../workspace.mjs';
 import { digest, snapshot } from '../core.mjs';
 import { exportRemoteResult, resultOriginIdentity } from '../result-transfer.mjs';
 
-export async function resultFixture(fn, { revisionPreparation = false } = {}) {
+export async function resultFixture(fn, { revisionPreparation = false, revisionAdmission = false, fakeScope = false } = {}) {
   return sourceFixture(async f => {
     const home = join(f.dir, 'remote'); await mkdir(home, { mode: 0o700 });
     const state = join(home, 'state'), sourceRoot = join(home, 'sources');
@@ -24,7 +24,12 @@ export async function resultFixture(fn, { revisionPreparation = false } = {}) {
       disposableProtocol: 1, containmentProtocol: 1, revisionProtocol: 1, systemdRun: '/fixture/systemd-run', executionHostId: 'fixture-remote',
       remoteAdmissionProtocol: 1, remotePreparationProtocol: 1, remoteSourceRoot: sourceRoot, workerSlice: 'pi-delegates.slice',
       profiles: { fixture: { command: '/fixture/check', args: ['{targets}'], prepared: { path: '/fixture/prepared.json', sha256: 'f'.repeat(64) } } } };
+    if (fakeScope) {
+      runtime.systemdRun = join(home, 'fake-systemd-run.mjs');
+      await writeFile(runtime.systemdRun, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(join(home, 'scope-argv.json'))}, JSON.stringify(process.argv.slice(2)), { mode: 0o600 });\nprocess.exit(23);\n`, { mode: 0o700 });
+    }
     if (revisionPreparation) runtime.remoteRevisionPreparationProtocol = 1;
+    if (revisionAdmission) runtime.remoteRevisionAdmissionProtocol = 1;
     Object.assign(runtime, environmentFixture(runtime, '/fixture/worker')); runtime.environmentProtocol = 2;
     for (const e of Object.values(runtime.environments)) Object.assign(e, { policy: { path: policyPath, sha256: digest(policyText) },
       checkLauncher: e.capabilities.checks ? '/fixture/check-launcher' : null,

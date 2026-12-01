@@ -56,6 +56,7 @@ export async function runtimeFrom(path) {
   if (runtime.executionHostId !== undefined) validateExecutionHostId(runtime.executionHostId);
   if (runtime.remoteAdmissionProtocol !== undefined && runtime.remoteAdmissionProtocol !== 1) throw new Error('Unsupported remote admission protocol');
   if (runtime.remoteRevisionPreparationProtocol !== undefined && runtime.remoteRevisionPreparationProtocol !== 1) throw new Error('Unsupported remote revision preparation protocol');
+  if (runtime.remoteRevisionAdmissionProtocol !== undefined && runtime.remoteRevisionAdmissionProtocol !== 1) throw new Error('Unsupported remote revision admission protocol');
   if (runtime.remotePreparationProtocol !== undefined && (runtime.remotePreparationProtocol !== 1
     || typeof runtime.remoteSourceRoot !== 'string' || !isAbsolute(runtime.remoteSourceRoot))) throw new Error('Unsupported remote source preparation');
   if (runtime.workerSlice !== undefined && (typeof runtime.workerSlice !== 'string'

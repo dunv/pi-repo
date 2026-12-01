@@ -10,6 +10,10 @@ const fail = () => { throw new Error('Remote revision preparation is incomplete,
 const hash = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const time = v => typeof v === 'string' && Number.isFinite(Date.parse(v));
 export const revisionHash = value => digest(JSON.stringify(value));
+export const revisionAdmissionClaimName = attempt => {
+  if (!isUUID(attempt)) fail();
+  return `revision-admission-${attempt}.json`;
+};
 export function revisionClaimDirectory(runtime, task) {
   if (!isUUID(task)) fail();
   return join(runtime.state, '.locks', `revisions-${task}`);
@@ -48,7 +52,7 @@ export async function revisionClaim(runtime, task) {
   return claim;
 }
 export async function revisionRecord(directory, name, value) {
-  if (![REVISION_INTENT, REVISION_COMPLETE, 'attempt.json', 'brief.md'].includes(name) && !/^[a-f0-9-]{36}\.json$/.test(name)) fail();
+  if (![REVISION_INTENT, REVISION_COMPLETE, 'attempt.json', 'brief.md'].includes(name) && !/^(?:revision-admission-)?[a-f0-9-]{36}\.json$/.test(name)) fail();
   const root = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const st = await root.stat();

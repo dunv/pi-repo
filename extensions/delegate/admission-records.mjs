@@ -161,7 +161,11 @@ export async function assertAdmissionIdle(task, runtime) {
   if (records && task.nonce !== records.intent.nonce) throw new Error('Admission nonce changed; retain evidence');
   if (records) await assertNonceReservation(runtime, records.intent.nonce);
 }
-export async function assertAdmissionLaunch(task, runtimePath, runtime) {
+export async function assertAdmissionLaunch(task, runtimePath, runtime, attempt) {
+  if (attempt !== undefined && (task.remotePreparation !== undefined || task.remoteAdmission !== undefined)) {
+    const { assertRemoteRevisionLaunch } = await import('./remote-revision-admission.mjs');
+    return assertRemoteRevisionLaunch(task, runtimePath, runtime, attempt);
+  }
   await assertNoRemoteRevision(task, runtime);
   await assertPreparationReady(task, runtime, runtimePath);
   const records = await admissionRecords(task);

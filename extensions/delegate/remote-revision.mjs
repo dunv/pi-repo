@@ -7,7 +7,7 @@ import { currentExecutionHost } from './execution-host.mjs';
 import { keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
 import { loadWorkspace, assertWorkspaceIdle } from './workspace.mjs';
 import { withAdmissionLock, withTaskLock } from './lock.mjs';
-import { admissionRecords, admissionPlanHash, reserveAdmissionNonce, assertNonceReservation, assertRegisteredAdmissionWorktree } from './admission-records.mjs';
+import { admissionRecords, admissionPlanHash, reserveAdmissionNonce, assertNonceReservation, assertRegisteredAdmissionWorktree, INTENT, RECEIPT, COMPLETE } from './admission-records.mjs';
 import { assertPreparationReady } from './preparation-records.mjs';
 import { assertTaskEnvironment, validateEnvironmentRoute } from './environments.mjs';
 import { validatePolicy } from './prepared.mjs';
@@ -16,7 +16,7 @@ import { exportSourceSnapshot } from './source-transfer.mjs';
 import { assertStopped } from './containment.mjs';
 import { REMOTE_CLEANUP_PLAN, REMOTE_CLEANUP_CLOSING } from './remote-cleanup.mjs';
 import { REVISION_INTENT, REVISION_COMPLETE, revisionClaimDirectory, revisionDirectory, revisionClaim, revisionRecord,
-  revisionHash, assertNoRemoteRevision, reserveRevisionAttempt, assertRevisionAttempt, validateRevisionIntent, validateRevisionComplete } from './remote-revision-records.mjs';
+  revisionHash, revisionAdmissionClaimName, assertNoRemoteRevision, reserveRevisionAttempt, assertRevisionAttempt, validateRevisionIntent, validateRevisionComplete } from './remote-revision-records.mjs';
 
 export class RevisionPreparationError extends Error {
   constructor(code) { super(`Remote revision preparation: ${code}. Inspect retained evidence; no admission, replay, repair or local fallback.`); this.code = code; }
@@ -70,7 +70,9 @@ function validateAttempt(plan, claim, intent) {
     || typeof plan.model !== 'string' || plan.model.length > 256 || typeof plan.thinking !== 'string' || plan.thinking.length > 16 || revisionHash(plan) !== intent.planHash) fail();
   workerBackend(plan); return plan;
 }
-async function evidence(runtime, task, claim) {
+// Trusted host evidence primitive; caller retains the task lock. It grants no
+// queue or worker authority by itself.
+export async function remoteRevisionEvidence(runtime, task, claim) {
   const root = join(runtime.state, task), revisions = join(root, 'revisions'), directory = join(revisions, claim.attempt);
   let present = await revisionDirectory(root, true);
   if (present) present = await revisionDirectory(revisions, true);
@@ -93,8 +95,9 @@ async function evidence(runtime, task, claim) {
   return { intent, complete, plan, briefHash, directory };
 }
 // After claiming, ordinary idle/launch adapters deliberately refuse this task.
-// This preparer only rechecks the ORIGINAL current job/scope, without queue actions.
-async function originalIdle(task, runtime, records, observe) {
+// Trusted preparation/admission callers recheck only the ORIGINAL current
+// job/scope under the exclusive task lock, without queue actions here.
+export async function originalRevisionIdle(task, runtime, records, observe) {
   const current = await observe(task.id), label = `pi:${task.namespace}:${task.nonce}`;
   if (current?.namespace !== task.namespace || !Array.isArray(current.tasks)) fail();
   const matching = current.tasks.filter(row => row.label === label);
@@ -151,8 +154,8 @@ export async function prepareRemoteRevision(runtimePath, input, { observe, guard
         if (!same(task, await loadWorkspace(runtime, task.id)) || digest(await readFile(runtimePath)) !== seal.sha256
           || await snapshot(task, runtime) !== before.verificationFingerprint || (await exportSourceSnapshot(task.worktree, runtime)).fingerprint !== before.source.fingerprint) fail();
         await assertPreparationReady(task, runtime, runtimePath); await assertRegisteredAdmissionWorktree(task, runtime);
-        await originalIdle(task, runtime, admission, observe);
-        const prepared = await evidence(runtime, task.id, claim);
+        await originalRevisionIdle(task, runtime, admission, observe);
+        const prepared = await remoteRevisionEvidence(runtime, task.id, claim);
         if (!prepared.intent || prepared.complete || !same(prepared.plan, plan) || prepared.briefHash !== briefHash) fail();
         await assertRevisionAttempt(runtime, req.attempt); await assertNonceReservation(runtime, req.nonce);
         if (!same(await revisionClaim(runtime, task.id), claim) || !same(task, await loadWorkspace(runtime, task.id))
@@ -179,17 +182,22 @@ export async function inspectRemoteRevision(runtimePath, input) {
       let attemptReserved = false, nonceReserved = false;
       try { await assertRevisionAttempt(runtime, claim.attempt); attemptReserved = true; } catch (e) { if (e.code !== 'ENOENT') throw e; }
       try { await assertNonceReservation(runtime, claim.nonce); nonceReserved = true; } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      const records = await evidence(runtime, req.task, claim);
+      const records = await remoteRevisionEvidence(runtime, req.task, claim);
       if (records.complete) {
         const task = await loadWorkspace(runtime, req.task, true);
         if (!attemptReserved || !nonceReserved || admissionPlanHash(task) !== claim.taskHash || task.nonce !== claim.previousNonce
           || task.remotePreparation !== 1 || task.remoteAdmission !== 1 || !sameHost(task.executionHost, host)) fail();
         const original = await admissionRecords(task); if (!original?.complete) fail();
       }
+      const admissionEvidence = (await Promise.all([
+        join(runtime.state, '.locks', revisionAdmissionClaimName(claim.attempt)),
+        ...[INTENT, RECEIPT, COMPLETE, 'submission.json', 'started.json', 'containment.json', 'result.json'].map(name => join(records.directory, name)),
+      ].map(exists))).some(Boolean);
       return { task: req.task, attempt: claim.attempt, nonce: claim.nonce, previousNonce: claim.previousNonce, executionHost: host,
         revisionPreparation: records.complete ? 'PREPARED' : 'UNCERTAIN', recordStage: records.complete ? 'PREPARATION_RECORDED' : records.intent ? 'INTENT_RECORDED' : 'CLAIM_RECORDED',
         attemptReserved, nonceReserved, runtimeMatches: records.intent ? records.intent.runtime.path === runtimePath && records.intent.runtime.sha256 === digest(await readFile(runtimePath)) : null,
-        accepted: false, workerAdmitted: false, recovery: 'INSPECT_ONLY' };
+        accepted: false, workerAdmitted: admissionEvidence ? null : false,
+        recovery: 'INSPECT_ONLY' };
     });
   } catch (e) { throw e instanceof RevisionPreparationError ? e : new RevisionPreparationError('UNAVAILABLE'); }
 }

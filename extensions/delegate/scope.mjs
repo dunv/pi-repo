@@ -21,7 +21,7 @@ async function runScope(runtimePath, id, attempt, inside) {
   const directory = join(runtime.state, id), task = await json(join(directory, 'task.json'));
   if (task.version !== 2 || task.id !== id || task.directory !== directory) throw new Error('Disposable scope task identity mismatch');
   await assertExecutionHost(task, runtime);
-  await assertAdmissionLaunch(task, runtimePath, runtime);
+  await assertAdmissionLaunch(task, runtimePath, runtime, attempt);
   await assertOpen(task);
   attemptDirectory(task, attempt); // Validate before invoking systemd.
   if (inside) {

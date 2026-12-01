@@ -25,7 +25,7 @@ async function runWorker(runtimePath, id, attempt) {
   const task = await json(join(root, 'task.json')), directory = attemptDirectory(task, attempt);
   if (task.version !== 2 || task.id !== id || task.directory !== root) throw new Error('Disposable task identity mismatch');
   await assertExecutionHost(task, runtime);
-  await assertAdmissionLaunch(task, runtimePath, runtime);
+  await assertAdmissionLaunch(task, runtimePath, runtime, attempt);
   const plan = attempt === undefined ? task : await json(join(directory, 'attempt.json'));
   if (attempt !== undefined && (plan.task !== id || plan.attempt !== attempt)) throw new Error('Revision identity mismatch');
   const backend = workerBackend(plan, runtime);

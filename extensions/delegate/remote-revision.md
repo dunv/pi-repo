@@ -4,10 +4,12 @@
 one fenced first-follow-up preparation and its evidence inspector. It never calls
 a model, Pueue add/enqueue/group operations, SSH, systemd, authentication setup or
 checks. There is no model-facing tool or installed endpoint. The original task
-manifest/admission remain immutable; all normal launch, handoff and cleanup paths
-refuse once this new candidate has been claimed. Do not opt in a live runtime until
-revision admission, worker authorization, result collection and cleanup all support
-these records and approved remote v2 views exist.
+manifest/admission remain immutable; initial launch, handoff and cleanup paths
+refuse once this new candidate has been claimed. A separate internal
+[first-revision admission API](remote-revision-admission.md) now supports explicit
+one-shot submission and exact-attempt worker authorization. Do not opt in a live
+runtime until result collection and cleanup also support these records and approved
+remote v2 views exist.
 
 ## Why a separate attempt contract
 
@@ -22,7 +24,8 @@ admitted worker: no such worker is admitted by this API.
 Only the FIRST follow-up of a fully prepared/admitted initial v2 no-check remote
 task is supported. There is at most one candidate claim, including failed or
 incomplete preparation. No second revision, abandonment, retry, chain migration,
-marker repair or incomplete-admission recovery is implemented. Multiple/unknown
+marker repair or incomplete-admission recovery is implemented. Preparation itself
+still grants no worker admission authority. Multiple/unknown
 claim entries are corruption/unsupported state, never a choice of a newest job.
 A future compatible lifecycle must deliberately validate/consume retained bindings;
 never delete fences to upgrade or use an ordinary local revision helper.
@@ -128,8 +131,10 @@ hashes, unsafe directories/links or contradictory records refuse. It reports:
 `attemptReserved` / `nonceReserved` describe fence presence, not ownership or
 permission. `runtimeMatches` is null before intent and otherwise compares actual
 current runtime path/bytes. A complete historical preparation may report runtime
-mismatch; that never authorizes launch. Responses always say `workerAdmitted:
-false`, `accepted: false`, `recovery: INSPECT_ONLY`. No queue completion, exit code,
+mismatch; that never authorizes launch. Responses say `workerAdmitted: false` only while there is no separate admission
+claim or admission/worker evidence; once any exists, they say `workerAdmitted: null`. Use the separate
+admission inspector for queue evidence. They always say `accepted: false`,
+`recovery: INSPECT_ONLY`. No queue completion, exit code,
 provider outcome, acceptance or cleanup permission is fabricated.
 
 Brief bytes are bounded to 128,000 UTF-8 bytes and must remain private, single-link
@@ -138,9 +143,10 @@ and byte-identical; a prepared candidate is not an implicit mutable task pointer
 
 ## Remaining integration boundary
 
-Still required before use: one-shot revision admission with its own fresh nonce,
-current-attempt worker authorization, full attempt-bound result/status/log handling,
-subsequent revision chaining and guarded cleanup for revision-bearing workspaces.
+The separate internal admission API now uses its own fresh nonce and exact-attempt
+worker authorization. Still required before use: full attempt-bound
+result/status/log handling, subsequent revision chaining and guarded cleanup for
+revision-bearing workspaces.
 Those operations must preserve this host/workspace/output and independently check
 current liveness/source; they cannot interpret an initial receipt as a new worker
 or bypass pending claims through the initial cleanup API.

@@ -232,8 +232,11 @@ bindings for explicit interrupted completion and permanent preparation/nonce fen
 An internal [first-revision preparation pilot](remote-revision.md) now records a
 candidate without rewriting the sealed initial task or admitting another worker.
 Its permanent claim blocks old launch/handoff/cleanup, including after scratch loss.
-Revision admission/results/cleanup are still unsupported. No SSH upload/collect/
-cleanup, model host choice, revision execution or check-bearing lifecycle is exposed.
+A separate internal [first-revision admission pilot](remote-revision-admission.md)
+now binds one new queue nonce/receipt and exact-attempt worker authorization without
+rewriting initial state. Revision results/cleanup and approved remote operator
+views remain unsupported. No SSH upload/collect/cleanup, model host choice,
+revision execution tool or check-bearing lifecycle is exposed.
 Unsupported control paths (including `.agents`) refuse rather than
 being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
