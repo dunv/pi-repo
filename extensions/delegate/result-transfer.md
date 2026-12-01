@@ -8,8 +8,11 @@ response limits. These payloads must not be sent over it implicitly.
 
 ## Supported lifecycle
 
-Only the current initial v2, remote-prepared and fully admission-recorded task,
-with no checks/profile or revisions, is supported. Existing preparation/admission
+The initial collector supports only the current initial v2, remote-prepared and
+fully admission-recorded task, with no checks/profile or revisions. The separate
+[first-revision result API](remote-revision-result.md) now supports a completely
+prepared/admitted FIRST follow-up, version-2 receiver bindings and predecessor-aware
+local mirrors; it never bypasses this initial collector's refusal. Existing preparation/admission
 bindings, runtime bytes, host affinity, registered worktree identity, task locks,
 current backend and scope idle gates remain authoritative on the execution host.
 Incomplete transactions block collection, even if a queue row is terminal/absent.
@@ -17,7 +20,7 @@ No marker repair, repeat admission, workload retry or fallback is introduced.
 A [pending first-revision preparation claim](remote-revision.md) also blocks this
 initial-result path, even if its payload directory was removed. It must not be
 misrepresented as another initial attempt's completion or ignored to collect stale
-initial reports; revision result support is still a separate gate.
+initial reports; use the separate explicit first-revision collector, not this path.
 
 `exportRemoteResult(runtimePath, {task, expectedHost, expectedNonce}, {observe,
 guard?})` holds the exclusive host task lock through export and revalidation.
@@ -47,10 +50,15 @@ Raw base64 and SHA256 preserve non-UTF8 bytes. Artifact content, including a wor
 own `accepted` field or claimed checks, is **untrusted report data**, not acceptance.
 Worker stream logs, session files, raw backend commands, credentials and arbitrary
 scratch files are not included. They are not implicitly result source dependencies.
-A future managed-task log endpoint remains separate.
+The source-only [receipt-bound admission log API](admission-log.md) remains
+separate; no live endpoint is installed.
 
 Source and artifacts are recaptured and compared, the current manifest and runtime
-are rechecked, and current idle/registration gates rerun before returning. This
+are rechecked, and current idle/registration gates rerun before returning. The
+initial collector also rechecks manifest, full admission records, preparation,
+registration, verification hash, raw source and artifacts AFTER the final backend
+observer. An asynchronous observer cannot edit source/report or remove admission
+proof after the last content check and still get a stable envelope. This
 protects cooperating writers and detects ordinary concurrent changes, not a hostile
 host owner, compromised kernel or changes after the lock is released. Backend
 status records the observed query, not an irrevocable terminal history assertion.
@@ -63,9 +71,11 @@ limit is 101 MiB (96 MiB source envelope plus 5 MiB for base64 artifacts/metadat
 Committed final content and current HEAD identity are included, but intermediate
 commit ancestry is not: this is content review, not a history-preserving merge.
 
-Checks/revisions are intentionally unsupported until their remote admission and
-lifecycle contracts exist. Any `check-*` or `revisions` entry refuses, rather than
-exporting a partial check set. No check success is inferred from reports. This
+Checks and revisions remain unsupported through the INITIAL collector. Any
+`check-*` or `revisions` entry there refuses rather than exporting a partial set.
+The separate first-revision collector validates the original/candidate/admission
+and both attempts' current liveness, then selects only that known attempt's full
+artifacts. Nested revision/check entries still refuse. No check success is inferred from reports. This
 pilot cannot collect implementation-checked tasks or claim full future lifecycle
 coverage.
 
@@ -76,10 +86,21 @@ and a controller-local `resultOriginIdentity(repo, runtime)` result. The latter
 binds the local checkout device/inode and canonical common-Git/main identities.
 Persist the task/nonce/host and prepared-base handle separately, before later
 mutating requests. This pilot does not yet implement controller persistence or
-submission; callers must not reconstruct those trusted expectations from a result.
+submission itself. The separate [controller preparation-intent pilot](controller-intent.md)
+now retains the initial snapshot/origin/endpoint/nonces before a one-shot preparation
+callback and separate one-shot initial admission. Separate [INITIAL result retention
+and local review handoff](controller-result.md) now preserve the exact envelope,
+independent binding/origin and historical mirror identity through permanent fences.
+Separate [revision result/review controller handles](controller-revision-result.md)
+now bind current evidence to that independent initial predecessor, after complete
+recorded controller revision preparation/admission. Real transport remains
+unintegrated. Callers must never reconstruct trusted expectations from a result.
 
 `validateRemoteResult(envelope, {binding, origin})` is pure. Binding is exactly
-`{task, attempt: null, nonce, host, sourceFingerprint, sourceHead, sourceTree, base}`.
+`{task, attempt: null, nonce, host, sourceFingerprint, sourceHead, sourceTree, base}`
+for initial version 1. Version 2 additionally requires an independent retained
+`previous` initial envelope and extended revision binding as described in
+[first-revision results](remote-revision-result.md).
 It verifies this independently retained binding, exact original transport snapshot,
 deterministic prepared base, source/object/path/link bounds, artifact digests,
 canonical envelope seal and terminal/absent status projection. Unexpected keys,
@@ -89,7 +110,7 @@ host-side lifecycle checks. Validation alone grants no integration/cleanup autho
 
 ## Inert local mirror
 
-`importRemoteResult(envelope, {binding, origin, repo, originIdentity, runtime,
+`importRemoteResult(envelope, {binding, origin, previous?, repo, originIdentity, runtime,
 mirrorRoot})` validates and copies all input data before materialization. The
 operator supplies a pre-existing canonical private mirror root, outside repository,
 worktree, state and configured remote-source roots. It rejects Git-discovery
@@ -103,11 +124,14 @@ explicitly, not overwritten.
 Each import creates `<mirrorRoot>/<task>-<result-fingerprint>` exclusively:
 
 - `result.json` and `origin.json`: canonical envelope and original source snapshot;
-- `baseline/` and `current/`: original final baseline and result final bytes;
+- `baseline/` and `current/`: original final baseline and result final bytes for
+  initial version 1; previous-result final bytes and current bytes for version 2,
+  with independently retained `previous.json` and explicit revision-relative metadata;
 - `artifact-*`: exact supported report artifacts when present;
 - `review.json`: written last, listing exact added/modified/deleted/mode/link
-  changes relative to the inherited dirty baseline, origin mapping, source drift
-  and a fresh local materialization UUID.
+  changes relative to the inherited dirty baseline (version 1) or explicit
+  previous result (version 2), origin mapping, source drift and a fresh local
+  materialization UUID.
 
 Import returns `mirrorIdentity: {device, inode, materialization}` for that exact
 local materialization. Retain it independently with the controller handle; the
@@ -136,8 +160,10 @@ validates exact retained content and the independent local identity; it does not
 handle incomplete imports or imply remote deletion. The separate [remote cleanup
 pilot](remote-cleanup.md) revalidates the host-owned initial workspace and current
 idle state independently; import success cannot authorize deleting remote evidence.
-Revisions, check-bearing lifecycle and authenticated controller transport remain
-implementation gates.
+The separate [first-revision remote cleanup API](remote-revision-cleanup.md)
+independently validates original/current evidence and both scopes; local mirror
+success never authorizes it. Subsequent revisions, check-bearing lifecycle and
+complete authenticated mutation/source/result/cleanup transport remain gates.
 
 ## Verification
 

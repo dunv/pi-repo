@@ -42,10 +42,13 @@ The runner reads one JSON document from stdin through EOF, up to **8192 bytes**,
 and emits one JSON response plus newline, at most **1 MiB**. Unknown fields,
 versions, operations and malformed identifiers are refused. No request can select
 a command, runtime/config path, source path, backend namespace or arbitrary log.
-Protocol **2** accepts only `describe`, `status`, `log` and `inspect-admission`.
-The former protocol-1 pilot is refused before loading context: its clients cannot
-validate admission uncertainty. This version is independent of environment v1/v2
-and the internal `remoteAdmissionProtocol: 1` opt-in.
+Protocol **3** accepts only `describe`, `status`, `log`, `inspect-admission`,
+`inspect-revision-admission` and `admission-log`. Protocols 1/2 are refused before
+loading context; matching source client/runner/operator metadata must deliberately
+move together, without downgrade or automatic migration. The expanded revision
+claim/receipt projections must not be interpreted by old clients. Limits are NOT
+widened. This version is independent of environment v1/v2 and internal remote
+preparation/admission opt-ins.
 
 `operator.json` must be a user-owned private regular file (0600, no leaf symlink,
 at most 1 MiB), chosen by the fixed wrapper, never by request data. It contains
@@ -53,7 +56,7 @@ only non-secret metadata:
 
 ```json
 {
-  "protocol": 2,
+  "protocol": 3,
   "runtime": "/immutable/delegate-runtime.json",
   "pueue": {
     "binary": "/immutable/bin/pueue",
@@ -80,7 +83,7 @@ those separately reviewed execution boundaries.
 
 ## Requests and host affinity
 
-Every request has `protocol: 2`, a fresh full UUID `requestId` and `operation`.
+Every request has `protocol: 3`, a fresh full UUID `requestId` and `operation`.
 `describe` optionally takes `expectedHost`; task operations require it. A host is
 `{version: 1, id, machineIdSha256}`, identical to the existing task execution-host
 descriptor. Machine identity is independent of the provider/model and is not a
@@ -88,7 +91,7 @@ replacement for SSH host-key verification.
 
 `describe` returns actual host identity, declared source/tools, validated
 environment capabilities/isolation/profile names/routes, optional worker slice and
-only the four supported read-only operations. It always says
+only the six supported read-only operations. It always says
 `remoteExecution: false` and `readinessVerified: false`. It makes no backend connection or model/auth call, so
 it can describe configured but unavailable infrastructure. V1 and v2 are reported
 truthfully, never silently upgraded. No launcher paths or raw runtime are returned.
@@ -123,8 +126,10 @@ this is not a cure for all Pueue maintenance races. Never destructively maintain
 an active backend. Backend history and full logs are not removed or capped here.
 
 Ordinary `status`/`log` address tasks with a recorded current submission and
-refuse admission-managed workspaces. Use `inspect-admission` for those tasks;
-never project an unfinished transaction as an ordinary absent job.
+refuse admission-managed workspaces. Use `inspect-admission` for initial work,
+`inspect-revision-admission` for the first candidate and `admission-log` for their
+explicit receipt-bound log handles; never project an unfinished transaction as an
+ordinary absent job.
 
 ### Admission inspection and reconnect contract
 
@@ -159,6 +164,41 @@ incomplete transactions and their evidence intact. There is no reconciliation
 mutation API: do not fabricate a receipt/marker, delete intent, enqueue a stashed
 job or recreate work locally. Remote availability is not fallback authorization.
 
+### First-revision inspection and receipt-bound logs (protocol 3)
+
+`inspect-revision-admission` requires `task`, exact UUID `attempt`, pinned
+`expectedHost`, and optional revision JOB `nonce`. Omitting the nonce recovers it
+from the permanent admission claim, not from preparation or the original manifest.
+It invokes the shared first-revision inspector. No mutable initial task pointer or
+`manifestBound` is fabricated. Claim-only evidence reports CLAIM_RECORDED,
+UNCERTAIN, ADMISSION_UNKNOWN and runtimeMatches=null, including after scratch loss.
+Once an intent exists, runtimeMatches is boolean. Remaining stages/receipt matching,
+absence/unknown semantics and INSPECT_ONLY/accepted=false retain their conservative
+meaning. Only one first revision is understood; no chain/latest-attempt guessing.
+
+`admission-log` requires `task`, pinned `expectedHost`, exact `attempt` (null for
+INITIAL, UUID for FIRST revision), JOB `nonce`, and optional offset/limit with the
+same 16 KiB bound. Its response is `{status, log}`, where status is the FULL matching
+admission inspection, not an ordinary phase projection. A durable receipt matching
+a current backend row is required; completion marker is not, because enqueue can
+succeed before a lost reply. Claim-/intent-only evidence cannot read a log.
+
+The shared [admission log API](admission-log.md) holds a shared task lock across
+inspection/read/reinspection. ID/creation time/namespace/bindings are rechecked,
+current runtime bytes must stay stable, and the pathname is stripped. Phase can
+progress while reading; lost/changed receipt identity or runtime refuses without
+returning text. Stable historical runtime mismatch remains explicit and grants no
+launch approval. Explicit initial handles stay historical even with a revision;
+ordinary log never silently falls back to another attempt. Source edits while an
+admitted worker runs do not prevent read-only status/log queries. No scope-idle,
+worker-success, record repair, queue replay or cleanup claim is made.
+
+No endpoint or operator config is installed/upgraded by these source changes.
+Protocol 2 clients/runners/configs require a deliberately compatible publication
+and pin update, not automatic fallback. See admission-log.md for exact schemas,
+failures and model-free tests. This remains a read-only 8 KiB/1 MiB protocol, NOT
+source/result payload transport.
+
 ## Response validation and errors
 
 Success envelopes echo protocol/requestId/operation, bind actual host identity and
@@ -168,7 +208,10 @@ Error envelopes contain a fixed code only: INVALID_REQUEST, HOST_MISMATCH,
 STALE_ATTEMPT, UNAVAILABLE or INVALID_RESPONSE. Exception messages, arbitrary
 backend commands/environment, SSH diagnostics and raw stderr are never forwarded.
 A process exit zero only indicates a delivered protocol response; encoded errors
-still fail. SSH success does not mean worker success or acceptance.
+still fail. SSH success does not mean worker success or acceptance. Revision claim-only
+runtimeMatches=null is legal only for CLAIM_RECORDED; contradictory milestones,
+receipt flags and invented manifest/current-worker fields refuse. Managed log
+responses must preserve full admission uncertainty and a verified current receipt.
 
 The runner may create the existing zero-content kernel lock metadata while
 querying. It does not enqueue/retry workers, create source worktrees, alter tasks,
@@ -202,6 +245,11 @@ connection timeout; a connected but stalled query may remain blocked.
 shared locks, schema/size/host binding, stale attempts, active/unknown/killed/absent
 phases, log offsets, duplicate/replaced backend IDs, symlink refusal, sanitized
 errors and no retries. No live SSH daemon, model, existing task or system is used.
+
+The protocol-3 [admission inspection/log slice](admission-log.md) additionally
+covers exact first-revision stages, initial/revision receipt logs, fake fixed-SSH
+round trips, old-version refusal, malformed wire milestones and no replay after
+lost replies. No live endpoint is installed.
 
 Next: integrate the internal [bounded source/preparation APIs](source-transfer.md)
 through a separately reviewed payload protocol, then result transfer, local review

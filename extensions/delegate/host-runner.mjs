@@ -10,6 +10,8 @@ import { loadWorkspace } from './workspace.mjs';
 import { withTaskLock } from './lock.mjs';
 import { admissionRecords } from './admission-records.mjs';
 import { inspectAdmission } from './admission.mjs';
+import { inspectRemoteRevisionAdmission } from './remote-revision-admission.mjs';
+import { readAdmissionLog } from './admission-log.mjs';
 import { HOST_PROTOCOL, HOST_OPERATIONS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, HostProtocolError, decodeJSON, validateRequest,
   validateResponse, sameHost, keys } from './host-protocol.mjs';
 
@@ -60,6 +62,17 @@ export async function dispatchHostRequest(request, context) {
     } catch (error) {
       throw new HostProtocolError(error.code === 'HOST_MISMATCH' ? 'HOST_MISMATCH' : 'UNAVAILABLE');
     }
+  } else if (request.operation === 'inspect-revision-admission') {
+    try {
+      result = await inspectRemoteRevisionAdmission(context.runtimePath, { task: request.task, attempt: request.attempt, expectedHost: request.expectedHost,
+        ...(request.nonce === undefined ? {} : { nonce: request.nonce }) }, { backend });
+    } catch (error) {
+      throw new HostProtocolError(error.code === 'HOST_MISMATCH' ? 'HOST_MISMATCH' : 'UNAVAILABLE');
+    }
+  } else if (request.operation === 'admission-log') {
+    result = await readAdmissionLog(context.runtimePath, { task: request.task, attempt: request.attempt, nonce: request.nonce,
+      expectedHost: request.expectedHost, ...(request.offset === undefined ? {} : { offset: request.offset }),
+      ...(request.limit === undefined ? {} : { limit: request.limit }) }, { backend });
   } else {
     result = await withTaskLock(runtime, request.task, true, async () => {
       const task = await loadWorkspace(runtime, request.task);

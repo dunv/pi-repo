@@ -43,12 +43,12 @@ async function readArtifact(directory, name) {
     return { name, size: data.length, sha256: digest(data), data: data.toString('base64') };
   } finally { await fd.close(); }
 }
-async function artifacts(task) {
-  // Checks/revisions have no admitted remote lifecycle yet. Never silently omit
-  // their evidence or label an unverified subset as a complete result.
-  const names = await readdir(task.directory);
+// Select ONE already validated attempt directory. Initial export still refuses
+// revision-bearing roots; nested revisions/check artifacts are never omitted.
+export async function remoteResultArtifacts(directory) {
+  const names = await readdir(directory);
   if (names.some(n => n === 'revisions' || n.startsWith('check-'))) fail();
-  return Promise.all(artifactNames.map(name => readArtifact(task.directory, name)));
+  return Promise.all(artifactNames.map(name => readArtifact(directory, name)));
 }
 function artifactBytes(value, name) {
   if (value === null) return null;
@@ -60,14 +60,20 @@ function artifactBytes(value, name) {
   return bytes;
 }
 function validBinding(v) {
-  return keys(v, ['task', 'attempt', 'nonce', 'host', 'sourceFingerprint', 'sourceHead', 'sourceTree', 'base'])
-    && isUUID(v.task) && v.attempt === null && isUUID(v.nonce) && validHost(v.host)
-    && hash(v.sourceFingerprint) && oid(v.sourceHead) && oid(v.sourceTree) && oid(v.base);
+  const revision = v?.attempt !== null;
+  return keys(v, ['task', 'attempt', 'nonce', 'host', 'sourceFingerprint', 'sourceHead', 'sourceTree', 'base', ...(revision ? ['revision'] : [])])
+    && isUUID(v.task) && (revision ? isUUID(v.attempt) && v.attempt !== v.task : v.attempt === null) && isUUID(v.nonce) && validHost(v.host)
+    && hash(v.sourceFingerprint) && oid(v.sourceHead) && oid(v.sourceTree) && oid(v.base)
+    && (!revision || keys(v.revision, ['preparationNonce', 'previousNonce', 'previousFingerprint'])
+      && isUUID(v.revision.preparationNonce) && isUUID(v.revision.previousNonce) && hash(v.revision.previousFingerprint)
+      && v.nonce !== v.revision.preparationNonce && v.nonce !== v.revision.previousNonce && v.revision.preparationNonce !== v.revision.previousNonce);
 }
 function canonicalBinding(v) {
   return { task: v.task, attempt: v.attempt, nonce: v.nonce,
     host: { version: v.host.version, id: v.host.id, machineIdSha256: v.host.machineIdSha256 },
-    sourceFingerprint: v.sourceFingerprint, sourceHead: v.sourceHead, sourceTree: v.sourceTree, base: v.base };
+    sourceFingerprint: v.sourceFingerprint, sourceHead: v.sourceHead, sourceTree: v.sourceTree, base: v.base,
+    ...(v.attempt === null ? {} : { revision: { preparationNonce: v.revision.preparationNonce,
+      previousNonce: v.revision.previousNonce, previousFingerprint: v.revision.previousFingerprint } }) };
 }
 function canonicalStatus(v) {
   return { task: v.task, attempt: v.attempt, nonce: v.nonce, phase: v.phase,
@@ -75,24 +81,34 @@ function canonicalStatus(v) {
 }
 // Pure receiver validation. Expected identity comes from the controller's retained
 // handle, NOT from the response. origin is the exact original transport snapshot.
-export function validateRemoteResult(value, { binding, origin }) {
+export function validateRemoteResult(value, { binding, origin, previous }) {
+  const version = binding?.attempt === null ? 1 : 2;
   if (!validBinding(binding) || !keys(value, ['version', 'binding', 'verificationFingerprint', 'source', 'status', 'artifacts', 'accepted', 'reviewRequired', 'fingerprint'])
-    || value.version !== 1 || value.accepted !== false || value.reviewRequired !== true || !validBinding(value.binding) || !same(canonicalBinding(value.binding), canonicalBinding(binding))
+    || value.version !== version || value.accepted !== false || value.reviewRequired !== true || !validBinding(value.binding) || !same(canonicalBinding(value.binding), canonicalBinding(binding))
     || !hash(value.verificationFingerprint) || !hash(value.fingerprint)
     || !validateStatus(value.status, binding) || !['EXITED', 'KILLED', 'ABSENT'].includes(value.status.phase)
     || !Array.isArray(value.artifacts) || value.artifacts.length !== artifactNames.length) fail();
   const original = validateSourceSnapshot(origin);
   if (origin.fingerprint !== binding.sourceFingerprint || origin.head.oid !== binding.sourceHead
     || original.baselineTree !== binding.sourceTree || remoteSourceBase(origin) !== binding.base) fail();
+  let predecessor;
+  if (version === 2) {
+    const { revision, ...base } = canonicalBinding(binding);
+    // FIRST revision only. The controller retained this exact INITIAL result
+    // before preparation/admission; never learn predecessor identity from reply.
+    predecessor = validateRemoteResult(previous, { origin, binding: { ...base, attempt: null, nonce: revision.previousNonce } });
+    if (predecessor.envelope.fingerprint !== revision.previousFingerprint) fail();
+  } else if (previous !== undefined) fail();
   const source = validateSourceSnapshot(value.source);
   const bytes = value.artifacts.map((a, i) => artifactBytes(a, artifactNames[i]));
   if (bytes.reduce((n, b) => n + (b?.length ?? 0), 0) > RESULT_LIMITS.artifacts) fail();
-  const canonical = { version: 1, binding: canonicalBinding(value.binding), verificationFingerprint: value.verificationFingerprint,
+  const canonical = { version, binding: canonicalBinding(value.binding), verificationFingerprint: value.verificationFingerprint,
     source: source.snapshot, status: canonicalStatus(value.status), artifacts: value.artifacts.map((a, i) => a === null ? null
       : { name: artifactNames[i], size: a.size, sha256: a.sha256, data: a.data }), accepted: false, reviewRequired: true };
   const text = JSON.stringify(canonical);
   if (Buffer.byteLength(text) + 82 > RESULT_LIMITS.envelope || digest(text) !== value.fingerprint) fail();
-  return { envelope: { ...canonical, fingerprint: value.fingerprint }, original, source, artifacts: bytes };
+  return { envelope: { ...canonical, fingerprint: value.fingerprint }, original, source, artifacts: bytes,
+    ...(predecessor ? { previous: predecessor } : {}) };
 }
 
 export async function exportRemoteResult(runtimePath, input, { observe, guard = () => {} } = {}) {
@@ -118,7 +134,7 @@ export async function collectRemoteResultLocked(runtimePath, runtime, input, { o
     await assertWorkspaceIdle(task, runtime, observe);
     guard();
     const source = await exportSourceSnapshot(task.worktree, runtime);
-    const verificationFingerprint = await snapshot(task, runtime), firstArtifacts = await artifacts(task);
+    const verificationFingerprint = await snapshot(task, runtime), firstArtifacts = await remoteResultArtifacts(task.directory);
     const currentStatus = async () => {
       const current = await observe(task.id);
       if (current?.namespace !== task.namespace || !Array.isArray(current.tasks)) fail();
@@ -135,18 +151,33 @@ export async function collectRemoteResultLocked(runtimePath, runtime, input, { o
     await assertRegisteredAdmissionWorktree(task, runtime);
     if (!same(task, await loadWorkspace(runtime, task.id)) || verificationFingerprint !== await snapshot(task, runtime)
       || source.fingerprint !== (await exportSourceSnapshot(task.worktree, runtime)).fingerprint
-      || !same(firstArtifacts, await artifacts(task))) fail();
+      || !same(firstArtifacts, await remoteResultArtifacts(task.directory))) fail();
     await assertPreparationReady(task, runtime, runtimePath);
     await assertWorkspaceIdle(task, runtime, observe);
     if (!same(status, await currentStatus())) fail();
+    // Backend observers can be asynchronous. Recheck immutable bindings and raw
+    // source/artifacts AFTER the last observer, not only before idle/status calls.
+    if (!same(task, await loadWorkspace(runtime, task.id)) || !same(admission, await admissionRecords(task))) fail();
+    await assertPreparationReady(task, runtime, runtimePath);
+    await assertRegisteredAdmissionWorktree(task, runtime);
+    if (verificationFingerprint !== await snapshot(task, runtime)
+      || source.fingerprint !== (await exportSourceSnapshot(task.worktree, runtime)).fingerprint
+      || !same(firstArtifacts, await remoteResultArtifacts(task.directory))) fail();
     guard();
-    const result = { version: 1, binding: canonicalBinding({ task: task.id, attempt: null, nonce: task.nonce, host: task.executionHost,
-      sourceFingerprint: task.sourceFingerprint, sourceHead: task.sourceHead, sourceTree: task.sourceTree, base: task.base }),
-      verificationFingerprint, source, status, artifacts: firstArtifacts, accepted: false, reviewRequired: true };
-    if (!validateStatus(status, result.binding)) fail();
-    const text = JSON.stringify(result);
-    if (Buffer.byteLength(text) + 82 > RESULT_LIMITS.envelope) fail();
-    return { ...result, fingerprint: digest(text) };
+    return sealRemoteResult({ task: task.id, attempt: null, nonce: task.nonce, host: task.executionHost,
+      sourceFingerprint: task.sourceFingerprint, sourceHead: task.sourceHead, sourceTree: task.sourceTree, base: task.base },
+    verificationFingerprint, source, status, firstArtifacts);
+}
+
+// Pure envelope construction for trusted collectors AFTER all current idle and
+// identity guards. A hash is never admission, completion or acceptance authority.
+export function sealRemoteResult(binding, verificationFingerprint, source, status, artifacts) {
+  if (!validBinding(binding) || !hash(verificationFingerprint) || !validateStatus(status, binding)) fail();
+  const result = { version: binding.attempt === null ? 1 : 2, binding: canonicalBinding(binding),
+    verificationFingerprint, source, status, artifacts, accepted: false, reviewRequired: true };
+  const text = JSON.stringify(result);
+  if (Buffer.byteLength(text) + 82 > RESULT_LIMITS.envelope) fail();
+  return { ...result, fingerprint: digest(text) };
 }
 
 // Capture this controller-local identity alongside the origin snapshot BEFORE
@@ -204,8 +235,8 @@ async function mirrorTree(parent, name, files, blobs) {
 }
 // Caller supplies pre-existing operator-owned mirror root and original local repo
 // mapping. No remote pathname becomes a local source/control path. No auto-apply.
-export async function importRemoteResult(value, { binding, origin, repo, originIdentity, runtime: configuredRuntime, mirrorRoot }) {
-  const validated = validateRemoteResult(value, { binding, origin }), runtime = structuredClone(configuredRuntime);
+export async function importRemoteResult(value, { binding, origin, previous, repo, originIdentity, runtime: configuredRuntime, mirrorRoot }) {
+  const validated = validateRemoteResult(value, { binding, origin, previous }), runtime = structuredClone(configuredRuntime);
   // Copy/validate before awaits; preserve local mapping only on the controller.
   const expectedOrigin = validated.original.snapshot, envelope = validated.envelope, expectedIdentity = structuredClone(originIdentity);
   if (!isAbsolute(runtime.flock ?? '') || !isAbsolute(repo) || !isAbsolute(mirrorRoot) || await realpath(repo) !== repo || inside(mirrorRoot, repo) || inside(repo, mirrorRoot)
@@ -224,13 +255,15 @@ export async function importRemoteResult(value, { binding, origin, repo, originI
         root = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
         await writeExclusive(root, 'result.json', JSON.stringify(envelope) + '\n');
         await writeExclusive(root, 'origin.json', JSON.stringify(expectedOrigin) + '\n');
-        await mirrorTree(root, 'baseline', expectedOrigin.baseline, validated.original.blobs);
+        const baseline = validated.previous?.source ?? validated.original;
+        if (validated.previous) await writeExclusive(root, 'previous.json', JSON.stringify(validated.previous.envelope) + '\n');
+        await mirrorTree(root, 'baseline', baseline.snapshot.baseline, baseline.blobs);
         await mirrorTree(root, 'current', envelope.source.baseline, validated.source.blobs);
         for (let i = 0; i < artifactNames.length; i++) if (validated.artifacts[i] !== null) await writeExclusive(root, `artifact-${artifactNames[i]}`, validated.artifacts[i]);
         const currentSourceState = (await exportSourceSnapshot(repo, runtime)).fingerprint === expectedOrigin.fingerprint ? 'UNCHANGED' : 'DRIFTED';
         if (!same(expectedIdentity, await resultOriginIdentity(repo, runtime))) fail();
         const review = reviewMirrorMetadata(envelope, expectedOrigin, expectedIdentity,
-          sourceState === 'UNCHANGED' && currentSourceState === 'UNCHANGED' ? 'UNCHANGED' : 'DRIFTED', randomUUID());
+          sourceState === 'UNCHANGED' && currentSourceState === 'UNCHANGED' ? 'UNCHANGED' : 'DRIFTED', randomUUID(), validated.previous?.envelope);
         // Written last. Absence means interrupted import, never readiness/acceptance.
         await writeExclusive(root, 'review.json', JSON.stringify(review, null, 2) + '\n');
         const st = await lstat(mirrorRoot), held = await parent.stat();
@@ -250,9 +283,11 @@ export function reviewMirrorName(task, fingerprint) {
 }
 // Pure projection shared by creation and cleanup; inputs are validated envelopes
 // and the independently retained controller origin identity, never remote paths.
-export function reviewMirrorMetadata(envelope, origin, originIdentity, sourceState, materialization) {
-  if (!['UNCHANGED', 'DRIFTED'].includes(sourceState) || !isUUID(materialization)) fail();
-  const changes = [], before = new Map(origin.baseline.map(f => [f.path, f]));
+export function reviewMirrorMetadata(envelope, origin, originIdentity, sourceState, materialization, previous) {
+  if (!['UNCHANGED', 'DRIFTED'].includes(sourceState) || !isUUID(materialization)
+    || (envelope.version === 2 && previous?.fingerprint !== envelope.binding.revision.previousFingerprint)) fail();
+  const baseline = previous?.source ?? origin;
+  const changes = [], before = new Map(baseline.baseline.map(f => [f.path, f]));
   const after = new Map(envelope.source.baseline.map(f => [f.path, f]));
   for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const a = before.get(path), b = after.get(path);
@@ -260,6 +295,8 @@ export function reviewMirrorMetadata(envelope, origin, originIdentity, sourceSta
   }
   return { version: 1, kind: 'remote-review-mirror', task: envelope.binding.task, fingerprint: envelope.fingerprint, materialization,
     originRepository: structuredClone(originIdentity), sourceState, changes,
+    ...(previous ? { attempt: envelope.binding.attempt, nonce: envelope.binding.nonce,
+      changesRelativeTo: 'previous-result', previousFingerprint: previous.fingerprint } : {}),
     symlinksAreRegularFiles: true, executableModesAreMetadata: true,
     checks: [], accepted: false, reviewRequired: true, integrationRequired: true };
 }

@@ -11,12 +11,15 @@ change, and remote execution remains unavailable through model tools.
 
 ## Explicit scope and preconditions
 
-Only a fully prepared AND fully admission-recorded initial v2 no-check task is
-supported. No checks/profile, revisions, legacy migration or incomplete-admission
+The INITIAL API supports only a fully prepared AND fully admission-recorded
+initial v2 no-check task. A separate [first-revision cleanup API](remote-revision-cleanup.md)
+now shares bounded deletion mechanics but requires version-2 proof/control files
+and independently checks both attempts; this initial path is never its fallback. No checks/profile, revisions, legacy migration or incomplete-admission
 recovery is added. [First-revision preparation claims](remote-revision.md), including
 partial/corrupt claims whose mutable scratch disappeared, block this initial
-cleanup path even when an older cleanup plan exists. They require a future dedicated
-revision-bearing lifecycle, not deletion of fences or initial receipt reuse.
+cleanup path even when an older cleanup plan exists. They require the separate
+explicit first-revision API with complete revision bindings, not deletion of fences
+or initial receipt reuse. Incomplete revisions remain unsupported.
 Incomplete preparation/admission remains inspect-only; an EXITED,
 KILLED or absent backend row cannot manufacture the missing bindings.
 
@@ -185,8 +188,12 @@ hardlinks/names and conservative bounds. A 5,002-file original HEAD regression
 verifies raw unchanged-main checks without doubling public transfer limits.
 These are not power-cut certification or live service/sandbox/resource tests.
 
-Still required: same-host revisions, check-bearing lifecycle/results, explicit
-controller intent persistence and authenticated bounded SSH/tool integration;
+The separate first-revision cleanup API now accounts for exact original/current
+claims, fences, receipts and scopes through sealed subset completion. Still required:
+subsequent same-host revisions, check-bearing lifecycle/results and authenticated
+bounded SSH/tool integration. Separate [controller remote cleanup](controller-remote-cleanup.md)
+now persists one INITIAL/FIRST send/reply against independently retained results;
+controller-side explicit subset continuation is not exposed. Still required:
 separately approved remote v2 isolation/auth/check profiles, compatible source
 publication/pins and bounded live verification. Neither cleanup API enables the
 remote workflow or grants deployment, provider retries, merging or publication.

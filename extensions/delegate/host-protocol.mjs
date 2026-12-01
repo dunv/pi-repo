@@ -1,7 +1,7 @@
 // Read-only protocol pilot. Mutation operations are deliberately not accepted.
 import { validateExecutionHostId } from './execution-host.mjs';
-export const HOST_PROTOCOL = 2;
-export const HOST_OPERATIONS = ['describe', 'status', 'log', 'inspect-admission'];
+export const HOST_PROTOCOL = 3;
+export const HOST_OPERATIONS = ['describe', 'status', 'log', 'inspect-admission', 'inspect-revision-admission', 'admission-log'];
 export const MAX_REQUEST_BYTES = 8192;
 export const MAX_RESPONSE_BYTES = 1024 * 1024;
 export const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -34,12 +34,16 @@ export function validateRequest(value) {
     if (!keys(value, [...common, 'task', 'nonce'], [...common, 'task'])
       || !validHost(value.expectedHost) || !isUUID(value.task)
       || (value.nonce !== undefined && !isUUID(value.nonce))) throw new HostProtocolError('INVALID_REQUEST');
-  } else if (['status', 'log'].includes(value.operation)) {
+  } else if (value.operation === 'inspect-revision-admission') {
+    if (!keys(value, [...common, 'task', 'attempt', 'nonce'], [...common, 'task', 'attempt'])
+      || !validHost(value.expectedHost) || !isUUID(value.task) || !isUUID(value.attempt) || value.task === value.attempt
+      || (value.nonce !== undefined && !isUUID(value.nonce))) throw new HostProtocolError('INVALID_REQUEST');
+  } else if (['status', 'log', 'admission-log'].includes(value.operation)) {
     const fields = [...common, 'task', 'attempt', 'nonce'];
-    if (!keys(value, value.operation === 'log' ? [...fields, 'offset', 'limit'] : fields, fields)
+    if (!keys(value, value.operation !== 'status' ? [...fields, 'offset', 'limit'] : fields, fields)
       || !validHost(value.expectedHost) || !isUUID(value.task) || !isUUID(value.nonce)
       || !(value.attempt === null || isUUID(value.attempt))
-      || (value.operation === 'log' && ((value.offset !== undefined && !integer(value.offset))
+      || (value.operation !== 'status' && ((value.offset !== undefined && !integer(value.offset))
         || (value.limit !== undefined && (!integer(value.limit, 1) || value.limit > 16384))))) throw new HostProtocolError('INVALID_REQUEST');
   } else throw new HostProtocolError('INVALID_REQUEST');
   return value;
@@ -80,6 +84,39 @@ export function validateAdmissionStatus(value, request) {
     && value.receiptVerified === (receipt && value.id !== undefined)
     && (value.phase !== 'ABSENT' || complete)
     && (value.phase !== 'ADMISSION_UNKNOWN' || !complete);
+}
+// Separate revision projection: immutable initial manifests have no current
+// revision nonce/model pointer, and claim-only evidence has no runtime binding.
+export function validateRevisionAdmissionStatus(value, request) {
+  const fields = ['task', 'attempt', 'nonce', 'executionHost', 'admission', 'phase', 'id', 'exitCode',
+    'recordStage', 'submissionBound', 'receiptVerified', 'runtimeMatches', 'accepted', 'recovery'];
+  if (!keys(value, fields, fields.filter(k => !['id', 'exitCode'].includes(k)))
+    || value.task !== request.task || !isUUID(value.attempt) || value.attempt !== request.attempt || !isUUID(value.nonce)
+    || (request.nonce !== undefined && value.nonce !== request.nonce) || !sameHost(value.executionHost, request.expectedHost)
+    || !['CONFIRMED', 'UNCERTAIN'].includes(value.admission)
+    || !['CLAIM_RECORDED', 'INTENT_RECORDED', 'RECEIPT_RECORDED', 'ADMISSION_RECORDED'].includes(value.recordStage)
+    || typeof value.submissionBound !== 'boolean' || typeof value.receiptVerified !== 'boolean'
+    || value.accepted !== false || value.recovery !== 'INSPECT_ONLY' || !phases.includes(value.phase)
+    || (['ABSENT', 'ADMISSION_UNKNOWN'].includes(value.phase) ? value.id !== undefined : !integer(value.id))
+    || (value.exitCode !== undefined && (value.phase !== 'EXITED' || !Number.isSafeInteger(value.exitCode)))) return false;
+  const claimOnly = value.recordStage === 'CLAIM_RECORDED', complete = value.recordStage === 'ADMISSION_RECORDED';
+  const receipt = ['RECEIPT_RECORDED', 'ADMISSION_RECORDED'].includes(value.recordStage);
+  return (value.admission === 'CONFIRMED') === complete
+    && (claimOnly ? value.runtimeMatches === null && !value.submissionBound && value.phase === 'ADMISSION_UNKNOWN' : typeof value.runtimeMatches === 'boolean')
+    && (!receipt || value.submissionBound) && value.receiptVerified === (receipt && value.id !== undefined)
+    && (value.phase !== 'ABSENT' || complete) && (value.phase !== 'ADMISSION_UNKNOWN' || !complete);
+}
+export function validateLogSlice(log, request) {
+  return keys(log, ['start', 'end', 'size', 'text', 'omittedBefore', 'omittedAfter'], ['start', 'end', 'size', 'text'])
+    && integer(log.start) && integer(log.end) && integer(log.size) && log.end >= log.start
+    && (log.end <= log.size || (log.start > log.size && log.end === log.start && log.text === ''))
+    && log.end - log.start <= (request.limit ?? 4096)
+    && (request.offset === undefined || log.start === request.offset)
+    && typeof log.text === 'string' && Buffer.byteLength(log.text) <= 3 * (log.end - log.start)
+    && (log.omittedBefore === undefined || log.omittedBefore === true)
+    && (log.omittedAfter === undefined || log.omittedAfter === true)
+    && (log.omittedBefore === true) === (log.start > 0)
+    && (log.omittedAfter === true) === (log.end < log.size);
 }
 function validEnvironment(e, version) {
   if (!keys(e, ['id', 'capabilities', 'verificationProfiles', 'isolation', 'routes'])
@@ -131,19 +168,15 @@ export function validateResponse(value, request) {
   if (request.operation === 'describe') valid = validDescription(value.result);
   else if (request.operation === 'status') valid = validateStatus(value.result, request);
   else if (request.operation === 'inspect-admission') valid = validateAdmissionStatus(value.result, request);
+  else if (request.operation === 'inspect-revision-admission') valid = validateRevisionAdmissionStatus(value.result, request);
   else if (request.operation === 'log') {
-    const result = value.result, log = result?.log;
+    const result = value.result;
     valid = keys(result, ['status', 'log']) && validateStatus(result.status, request) && result.status.phase !== 'ABSENT'
-      && keys(log, ['start', 'end', 'size', 'text', 'omittedBefore', 'omittedAfter'], ['start', 'end', 'size', 'text'])
-      && integer(log.start) && integer(log.end) && integer(log.size) && log.end >= log.start
-      && (log.end <= log.size || (log.start > log.size && log.end === log.start && log.text === ''))
-      && log.end - log.start <= (request.limit ?? 4096)
-      && (request.offset === undefined || log.start === request.offset)
-      && typeof log.text === 'string' && Buffer.byteLength(log.text) <= 3 * (log.end - log.start)
-      && (log.omittedBefore === undefined || log.omittedBefore === true)
-      && (log.omittedAfter === undefined || log.omittedAfter === true)
-      && (log.omittedBefore === true) === (log.start > 0)
-      && (log.omittedAfter === true) === (log.end < log.size);
+      && validateLogSlice(result.log, request);
+  } else if (request.operation === 'admission-log') {
+    const result = value.result, statusValidator = request.attempt === null ? validateAdmissionStatus : validateRevisionAdmissionStatus;
+    valid = keys(result, ['status', 'log']) && statusValidator(result.status, request) && result.status.receiptVerified
+      && validateLogSlice(result.log, request);
   }
   if (!valid) throw new HostProtocolError('INVALID_RESPONSE');
   return value;

@@ -113,12 +113,13 @@ test('incomplete admission, changed runtime and unsupported check/revision artif
 
 test('changed report/source during collection, duplicate or wrong backend identity, and observer failures refuse', () => fixture(async f => {
   await assert.rejects(f.collect({ observe: async () => { throw new Error('backend unavailable'); } }));
-  for (const mode of ['duplicate', 'id', 'created', 'late-status', 'namespace', 'source', 'report']) {
+  for (const mode of ['duplicate', 'id', 'created', 'late-status', 'namespace', 'source', 'report', 'late-source', 'late-report']) {
     let calls = 0;
     const observe = async () => {
       calls++;
       if (mode === 'source' && calls === 2) await writeFile(join(f.task.worktree, 'source.txt'), 'changed during export');
-      if (mode === 'report' && calls === 3) await writeFile(join(f.task.directory, 'report.md'), 'late report', { mode: 0o600 });
+      if ((mode === 'report' && calls === 3) || (mode === 'late-report' && calls === 5)) await writeFile(join(f.task.directory, 'report.md'), `changed ${mode}`, { mode: 0o600 });
+      if (mode === 'late-source' && calls === 5) await writeFile(join(f.task.worktree, 'source.txt'), `changed ${mode}`);
       return { namespace: mode === 'namespace' ? randomUUID() : f.task.namespace,
         tasks: mode === 'duplicate' ? [f.rows[0], f.rows[0]] : mode === 'id' ? [{ ...f.rows[0], id: 99 }]
           : mode === 'created' ? [{ ...f.rows[0], created: new Date(0).toISOString() }]
@@ -128,13 +129,23 @@ test('changed report/source during collection, duplicate or wrong backend identi
   }
 }));
 
+test('the final backend observer cannot remove admission proof and still export a stable initial result', () => fixture(async f => {
+  let calls = 0;
+  await assert.rejects(f.collect({ observe: async () => {
+    if (++calls === 5) await rm(join(f.task.directory, COMPLETE));
+    return { namespace: f.task.namespace, tasks: f.rows };
+  } }));
+  assert.equal(calls, 5);
+}));
+
 test('oversized/hardlinked/symlink/nonprivate artifacts refuse rather than truncate or disclose unrelated files', () => fixture(async f => {
   const path = join(f.task.directory, 'report.md');
   await writeFile(path, 'x'.repeat(RESULT_LIMITS.artifact + 1), { mode: 0o600 }); await assert.rejects(f.collect()); await rm(path);
   await symlink(join(f.repo, 'source.txt'), path); await assert.rejects(f.collect()); await rm(path);
   const other = join(f.dir, 'other-report'); await writeFile(other, 'shared report', { mode: 0o600 });
   await link(other, path); await assert.rejects(f.collect()); await rm(path);
-  await writeFile(path, 'private', { mode: 0o644 }); await assert.rejects(f.collect());
+  await writeFile(path, 'not private', { mode: 0o600 }); await chmod(path, 0o644);
+  assert.equal((await lstat(path)).mode & 0o777, 0o644); await assert.rejects(f.collect());
 }));
 
 test('an interrupted materialization retains its files without a completion marker or automatic replay', () => fixture(async f => {

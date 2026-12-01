@@ -3,8 +3,11 @@
 **Source implementation only; not an available remote execution feature.** No
 submit/recovery mutation is added to SSH, no host selector is exposed to models,
 and no Nix source pin, policy approval or service is changed. The
-[read-only host protocol](host-protocol.md) version 2 exposes `inspect-admission`
-for retained evidence; ordinary status/log still refuse admission-managed tasks.
+[read-only host protocol](host-protocol.md) version 3 exposes `inspect-admission`
+for retained initial evidence, exact first-revision inspection and explicit
+[receipt-bound admission logs](admission-log.md); ordinary status/log still refuse
+admission-managed tasks. No endpoint is installed and old protocol/config versions
+refuse without fallback.
 Do not enable a live runtime merely because the model-free tests pass.
 
 ## Scope and interfaces
@@ -36,7 +39,9 @@ missing/changed policy, stale source, unsupported routes and legacy work refuse.
 Admission-managed tasks are marked `remoteAdmission: 1`; the local revision helper
 refuses them before creating follow-up state. The separate internal [first-revision admission API](remote-revision-admission.md)
 binds a prepared candidate without handing it to local session-based submission;
-revision results/cleanup and remote operator integration remain gates.
+separate first-revision result/cleanup APIs now retain original bindings and
+current-scope guards. Subsequent chaining, complete transport and approved remote
+operator integration remain gates.
 
 Inspection input is `{task, expectedHost, nonce?}`. It uses a shared task lock and
 can recover the nonce from the intent even if a crash preceded the task-manifest
@@ -125,7 +130,11 @@ A receipt is necessary before enqueue, but the completion marker is not necessar
 for a worker to start: the controller may die after a successful enqueue. Such
 work can continue remotely; inspection/cleanup still retain conservative admission
 uncertainty until a separate supported reconciliation is designed. No automatic
-paid/provider or workload retry occurs.
+paid/provider or workload retry occurs. Initial remote-prepared admission now also
+uses bounded raw clean-source/index/HEAD verification before claiming and before
+enqueue; initial launch repeats it. Git diff/status can hide bytes behind
+skip-worktree/assume-unchanged flags, so matching the core fingerprint alone is
+not sufficient. Existing one-tree source bounds remain unchanged.
 
 ## Crash/uncertainty matrix
 
@@ -188,9 +197,12 @@ locks, duplicate nonce fences, paused/incompatible groups, runtime/plan drift,
 missing bindings, and normal/interrupted cleanup. No real daemon, worker, model,
 SSH request or system activation is used.
 
-Before deployment: integrate the internal source/preparation APIs with bounded
-SSH/controller transport, finish result transfer and same-host revisions/guarded
-cleanup, remote v2 provisioning, and actual
+The separate [controller initial-admission API](controller-admission.md) now
+requires a complete local preparation acknowledgement and distinct permanent send
+fence; model-free tests cross controller/host lost-add/enqueue and raw-source guards.
+No real transport is installed. Before deployment: integrate bounded authenticated
+mutation/source/result/cleanup transport and remaining controller/revision lifecycle,
+remote v2 provisioning, and actual
 scope/resource/auth smoke verification. Incomplete transactions remain inspect-only;
 any recovery mutation still requires its own reviewed/authorized contract. This
 internal API does not close those gates or authorize publication/pinning/activation.

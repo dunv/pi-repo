@@ -9,6 +9,7 @@ import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace, assertWorkspaceIdle } from './workspace.mjs';
 import { withTaskLock, withAdmissionLock } from './lock.mjs';
 import { assertPreparationReady } from './preparation-records.mjs';
+import { verifyCleanSourceHead } from './source-transfer.mjs';
 import { keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
 import { INTENT, RECEIPT, COMPLETE, admissionGroup, admissionPlanHash, admissionRecords,
   durableRecord, syncTask, recordHash, reserveAdmissionNonce, assertNonceReservation, admissionBriefHash, assertRegisteredAdmissionWorktree } from './admission-records.mjs';
@@ -56,6 +57,9 @@ export async function admitPreparedTask(runtimePath, input, { backend, guard = (
       await assertWorkspaceIdle(task, runtime, async id => ({ namespace: backend.config.namespace, tasks: await backend.tasks(id) }));
       await assertRegisteredAdmissionWorktree(task, runtime);
       await assertWorktree(task, runtime, true);
+      // Git diff/status can hide bytes behind skip-worktree/assume-unchanged.
+      // Remote initial source must still equal the raw imported base/index tree.
+      if (task.remotePreparation === 1) await verifyCleanSourceHead(task.worktree, runtime, task.base);
       if (await snapshot(task, runtime) !== input.expectedFingerprint) throw new AdmissionError('STALE_SOURCE');
       const rows = await backend.tasks(task.id), label = `pi:${task.namespace}:${input.nonce}`;
       if (rows.some(row => row.label === label || row.references?.includes(task.id))) throw new AdmissionError('ALREADY_CLAIMED');
@@ -85,6 +89,7 @@ export async function admitPreparedTask(runtimePath, input, { backend, guard = (
         await durableRecord(task.directory, RECEIPT, receipt);
         if (digest(await readFile(runtimePath)) !== intent.runtime.sha256 || await snapshot(bound, runtime) !== input.expectedFingerprint
           || await admissionBriefHash(bound) !== briefHash) throw new AdmissionError('ADMISSION_UNKNOWN');
+        if (bound.remotePreparation === 1) await verifyCleanSourceHead(bound.worktree, runtime, bound.base);
         await backend.enqueue(id);
         const after = await matching(backend, task, input.nonce);
         if (!after || after.id !== id || after.created !== row.created || !['QUEUED', 'RUNNING', 'PAUSED', 'EXITED'].includes(after.phase)) throw new AdmissionError('ADMISSION_UNKNOWN');

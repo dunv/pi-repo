@@ -16,7 +16,7 @@ import { exportSourceSnapshot } from './source-transfer.mjs';
 import { assertStopped } from './containment.mjs';
 import { REMOTE_CLEANUP_PLAN, REMOTE_CLEANUP_CLOSING } from './remote-cleanup.mjs';
 import { REVISION_INTENT, REVISION_COMPLETE, revisionClaimDirectory, revisionDirectory, revisionClaim, revisionRecord,
-  revisionHash, revisionAdmissionClaimName, assertNoRemoteRevision, reserveRevisionAttempt, assertRevisionAttempt, validateRevisionIntent, validateRevisionComplete } from './remote-revision-records.mjs';
+  revisionHash, revisionAdmissionClaimName, REVISION_CLEANUP_PLAN, REVISION_CLEANUP_CLOSING, assertNoRemoteRevision, reserveRevisionAttempt, assertRevisionAttempt, validateRevisionIntent, validateRevisionComplete } from './remote-revision-records.mjs';
 
 export class RevisionPreparationError extends Error {
   constructor(code) { super(`Remote revision preparation: ${code}. Inspect retained evidence; no admission, replay, repair or local fallback.`); this.code = code; }
@@ -80,6 +80,16 @@ export async function remoteRevisionEvidence(runtime, task, claim) {
   if (!present) return { intent: null, complete: null, plan: null, briefHash: null, directory };
   const intent = await optional(join(directory, REVISION_INTENT)), complete = await optional(join(directory, REVISION_COMPLETE));
   const plan = await optional(join(directory, 'attempt.json')), briefHash = await readBrief(join(directory, 'brief.md'));
+  return validateRemoteRevisionEvidence({ intent, complete, plan, briefHash, directory }, claim);
+}
+// Pure copied-evidence validation used after a sealed cleanup has removed
+// scratch. No current source, backend, scope or preparation readiness is inferred.
+export function validateRemoteRevisionEvidence(records, claim) {
+  if (!keys(records, ['intent', 'complete', 'plan', 'briefHash', 'directory']) || typeof records.directory !== 'string') fail();
+  for (const name of ['intent', 'complete', 'plan']) {
+    const value = records[name]; if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value))) fail();
+  }
+  const { intent, complete, plan, briefHash } = records;
   if (intent === null) { if (complete !== null || plan !== null || briefHash !== null) fail(); }
   else {
     validateRevisionIntent(intent, claim);
@@ -92,7 +102,7 @@ export async function remoteRevisionEvidence(runtime, task, claim) {
       if (plan === null || briefHash === null) fail();
     }
   }
-  return { intent, complete, plan, briefHash, directory };
+  return records;
 }
 // After claiming, ordinary idle/launch adapters deliberately refuse this task.
 // Trusted preparation/admission callers recheck only the ORIGINAL current
@@ -119,7 +129,8 @@ export async function prepareRemoteRevision(runtimePath, input, { observe, guard
       await assertNoRemoteRevision(task, runtime);
       if (task.remotePreparation !== 1 || task.remoteAdmission !== 1 || task.attempt !== undefined || task.nonce !== req.expectedNonce
         || !sameHost(task.executionHost, host) || !['source-review', 'implementation'].includes(task.environment) || task.profile !== undefined || task.checks.length
-        || await exists(join(task.directory, 'revisions')) || await exists(join(task.directory, REMOTE_CLEANUP_PLAN)) || await exists(join(task.directory, REMOTE_CLEANUP_CLOSING))) fail();
+        || await exists(join(task.directory, 'revisions')) || await exists(join(task.directory, REMOTE_CLEANUP_PLAN)) || await exists(join(task.directory, REMOTE_CLEANUP_CLOSING))
+        || await exists(join(task.directory, REVISION_CLEANUP_PLAN)) || await exists(join(task.directory, REVISION_CLEANUP_CLOSING))) fail();
       await assertPreparationReady(task, runtime, runtimePath);
       const admission = await admissionRecords(task); if (!admission?.complete) fail();
       validateInput({ ...req.plan, repo: task.repo, namespace: task.namespace, environment: task.environment, checks: [] });

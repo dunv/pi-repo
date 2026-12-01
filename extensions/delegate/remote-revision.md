@@ -8,8 +8,9 @@ manifest/admission remain immutable; initial launch, handoff and cleanup paths
 refuse once this new candidate has been claimed. A separate internal
 [first-revision admission API](remote-revision-admission.md) now supports explicit
 one-shot submission and exact-attempt worker authorization. Do not opt in a live
-runtime until result collection and cleanup also support these records and approved
-remote v2 views exist.
+runtime until the complete lifecycle, remote cleanup and approved remote v2 views
+exist. The separate [first-revision result API](remote-revision-result.md) now
+supports complete first-attempt results and predecessor-aware local mirrors.
 
 ## Why a separate attempt contract
 
@@ -144,9 +145,14 @@ and byte-identical; a prepared candidate is not an implicit mutable task pointer
 ## Remaining integration boundary
 
 The separate internal admission API now uses its own fresh nonce and exact-attempt
-worker authorization. Still required before use: full attempt-bound
-result/status/log handling, subsequent revision chaining and guarded cleanup for
-revision-bearing workspaces.
+worker authorization; the separate result API supports that complete first
+revision. The source-only [protocol-3 inspection/log slice](admission-log.md)
+now carries exact first-revision admission evidence and receipt-bound logs without
+widening payload limits or installing an endpoint. Still required before use:
+subsequent revision chaining and complete authenticated mutation/source/result/
+cleanup transport. The separate [first-revision cleanup API](remote-revision-cleanup.md)
+now validates complete original/current proof and both scopes through sealed
+subset removal; old initial cleanup never adopts a candidate.
 Those operations must preserve this host/workspace/output and independently check
 current liveness/source; they cannot interpret an initial receipt as a new worker
 or bypass pending claims through the initial cleanup API.

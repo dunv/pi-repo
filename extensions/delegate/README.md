@@ -210,9 +210,11 @@ Unavailable hosts block work; they never authorize local fallback or replay.
 Results collected for local review are not a workspace migration.
 
 **Remote execution is not available through tools.** A source-only
-[read-only host protocol pilot](host-protocol.md) version 2 implements
-describe/status/log and `inspect-admission` through a fixed SSH client, without
-installing an endpoint or enabling submission. All current tools still operate
+[read-only host protocol pilot](host-protocol.md) version 3 implements
+describe/status/log, initial/revision admission inspection and explicit receipt-bound
+`admission-log` through a fixed SSH client, without installing an endpoint or
+enabling submission. Versions 1/2 refuse; client/runner/operator metadata need a
+deliberately compatible publication/pin update, never automatic fallback. All current tools still operate
 locally. A separate [internal one-shot admission pilot](admission.md) adds fsynced
 claims, shared two-slot grouping and runtime/plan seals for existing v2 workspaces,
 but no SSH submit/recovery mutation or live opt-in. Its inspector
@@ -234,11 +236,38 @@ candidate without rewriting the sealed initial task or admitting another worker.
 Its permanent claim blocks old launch/handoff/cleanup, including after scratch loss.
 A separate internal [first-revision admission pilot](remote-revision-admission.md)
 now binds one new queue nonce/receipt and exact-attempt worker authorization without
-rewriting initial state. Revision results/cleanup and approved remote operator
-views remain unsupported. No SSH upload/collect/cleanup, model host choice,
+rewriting initial state. The separate internal [first-revision result API](remote-revision-result.md)
+now exports complete first revisions with independently retained predecessor
+bindings and revision-relative inert local mirrors/cleanup. Separate internal
+[first-revision remote cleanup](remote-revision-cleanup.md) now validates both
+attempts' complete proof, permanent claims/fences and current scopes through
+explicit sealed subset removal. Subsequent chaining, complete mutation/source/
+result/cleanup transport and approved remote operator views remain unsupported. No SSH upload/collect/cleanup, model host choice,
 revision execution tool or check-bearing lifecycle is exposed.
-Unsupported control paths (including `.agents`) refuse rather than
-being omitted.
+An internal [local controller intent pilot](controller-intent.md) now persists
+exact original source/origin, separate host/endpoint bindings and preallocated
+nonces OUTSIDE disposable roots, with separately fenced preparation and
+[initial admission callbacks](controller-admission.md). Admission requires the
+complete unchanged preparation prefix and host raw-source checks; no duplicate
+add/enqueue follows lost replies. Separate [INITIAL result retention/local review](controller-result.md)
+now retains the full independently bound envelope and explicitly materializes inert
+mirrors through separate permanent fences; neither is acceptance or cleanup authority.
+[FIRST-revision controller intent/preparation](controller-revision.md) now freezes
+one candidate against that retained initial result and separately fences its
+preparation callback, without new source transfer. Separate [revision admission](controller-revision-admission.md)
+now sends only its reserved JOB nonce after complete recorded preparation through
+an independent permanent fence. Separate [revision result/review](controller-revision-result.md)
+now retains complete current evidence against the independent initial predecessor
+and explicitly materializes inert local mirrors. No SSH mutation adapter is
+installed. Separate [controller LOCAL mirror cleanup](controller-mirror-cleanup.md)
+now journals exact identity/disposition and reuses current content/inode guards
+with explicit same-intent subset completion, without permanent local disposal
+claims or remote authority. Separate [controller REMOTE cleanup dispatch](controller-remote-cleanup.md)
+now retains independently bound INITIAL/FIRST one-shot send/reply records; lost
+replies never authorize resend, and controller-side remote subset continuation
+is not exposed. Authenticated payload/cleanup transport, tool integration, remote
+runtime approval and live gates remain.
+Unsupported control paths (including `.agents`) refuse rather than being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.
 

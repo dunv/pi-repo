@@ -6,6 +6,7 @@ import { digest, privateJSON } from './core.mjs';
 import { keys, isUUID, validHost } from './host-protocol.mjs';
 
 export const REVISION_INTENT = 'revision-preparation-intent.json', REVISION_COMPLETE = 'revision-preparation-complete.json';
+export const REVISION_CLEANUP_PLAN = 'remote-revision-cleanup.json', REVISION_CLEANUP_CLOSING = 'remote-revision-cleanup-closing.json';
 const fail = () => { throw new Error('Remote revision preparation is incomplete, unsupported or changed; retain evidence, no replay or local fallback'); };
 const hash = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const time = v => typeof v === 'string' && Number.isFinite(Date.parse(v));
@@ -45,9 +46,15 @@ export async function assertNoRemoteRevision(task, runtime) {
 export async function revisionClaim(runtime, task) {
   const names = await claimNames(runtime, task);
   if (!names.length) return null;
-  const claim = await privateJSON(join(revisionClaimDirectory(runtime, task), names[0]));
+  const claim = validateRevisionClaim(await privateJSON(join(revisionClaimDirectory(runtime, task), names[0])), task);
+  if (names[0] !== claim.attempt + '.json') fail();
+  return claim;
+}
+// Pure binding validation for evidence retained inside an authorized closing
+// transaction. Copies are not current liveness or replay authority.
+export function validateRevisionClaim(claim, task) {
   if (!keys(claim, ['version', 'task', 'attempt', 'nonce', 'previousAttempt', 'previousNonce', 'host', 'taskHash', 'requestHash', 'recordedAt'])
-    || claim.version !== 1 || claim.task !== task || !isUUID(claim.attempt) || names[0] !== claim.attempt + '.json' || !isUUID(claim.nonce)
+    || claim.version !== 1 || claim.task !== task || !isUUID(claim.attempt) || !isUUID(claim.nonce)
     || claim.previousAttempt !== null || !isUUID(claim.previousNonce) || !validHost(claim.host) || !hash(claim.taskHash) || !hash(claim.requestHash) || !time(claim.recordedAt)) fail();
   return claim;
 }

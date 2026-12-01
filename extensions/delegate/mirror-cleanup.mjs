@@ -48,8 +48,9 @@ function expectedFiles(validated, review) {
     while (parts.length) { directories.add(parts.join('/')); parts.pop(); }
   };
   add('result.json', bytes(validated.envelope)); add('origin.json', bytes(validated.original.snapshot));
+  if (validated.previous) add('previous.json', bytes(validated.previous.envelope));
   add('review.json', Buffer.from(JSON.stringify(review, null, 2) + '\n'));
-  for (const [prefix, source] of [['baseline', validated.original], ['current', validated.source]]) {
+  for (const [prefix, source] of [['baseline', validated.previous?.source ?? validated.original], ['current', validated.source]]) {
     directories.add(prefix);
     for (const file of source.snapshot.baseline) add(`${prefix}/${file.path}`, source.blobs.get(file.blob));
   }
@@ -154,7 +155,7 @@ export async function cleanupReviewMirror(value, options, input, { guard = () =>
             || (review !== null && !same(review, closing.review))) refusal();
           review ??= closing.review;
         }
-        if (!review || !same(review, reviewMirrorMetadata(validated.envelope, validated.original.snapshot, originIdentity, review.sourceState, request.expectedIdentity.materialization))) refusal();
+        if (!review || !same(review, reviewMirrorMetadata(validated.envelope, validated.original.snapshot, originIdentity, review.sourceState, request.expectedIdentity.materialization, validated.previous?.envelope))) refusal();
         const expected = expectedFiles(validated, review);
         await walk(root, expected, closing); guard();
         if (!closing) {

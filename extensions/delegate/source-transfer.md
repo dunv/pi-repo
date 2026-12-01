@@ -1,8 +1,11 @@
 # Bounded source transfer and one-shot preparation (internal pilot)
 
 **Not an available remote executor.** These are source APIs with model-free tests,
-not an SSH upload/prepare endpoint. The [host protocol](host-protocol.md) still
-accepts only four read-only operations and keeps `remoteExecution: false`.
+not an SSH upload/prepare endpoint. The separate [local controller intent pilot](controller-intent.md)
+now persists original source/origin/host bindings before a one-shot preparation
+callback, followed only explicitly by its separately fenced [initial admission
+handoff](controller-admission.md). It installs no real transport. The [host protocol](host-protocol.md) still
+version 3 accepts only six read-only operations and keeps `remoteExecution: false`.
 No installed runtime opts in; no pin, policy approval, credential or service is
 changed. Preparation never starts a worker, check, daemon or provider call.
 
@@ -188,8 +191,10 @@ fails closed. Neither its existing seal nor the fixtures approve remote executio
 source cannot launch without explicit one-shot admission. Existing local revision
 helpers refuse these tasks. Ordinary disposable cleanup also refuses: it does not
 own the new per-task main repository and must not remove just a worktree/manifest
-while leaving source/control data behind. Dedicated remote repository cleanup and
-separate local review-mirror cleanup remain later lifecycle gates.
+while leaving source/control data behind. Dedicated [initial remote cleanup](remote-cleanup.md),
+[first-revision remote cleanup](remote-revision-cleanup.md) and separate
+[local review-mirror cleanup](mirror-cleanup.md) now have explicit internal guards;
+none enables the transport/tools or live runtime.
 
 ## Verification and next boundary
 
@@ -213,8 +218,13 @@ large original HEAD into a transport payload. Public transfer limits are unchang
 A separately fenced [first-revision preparation pilot](remote-revision.md) now
 preserves the sealed initial task/workspace without submitting work. Its pending
 claim blocks old launch/handoff/cleanup; it is not revision execution support.
-Next: revision admission/current-attempt authorization/results/cleanup, subsequent
-same-host revisions and check-bearing lifecycle/results; only then expose a
+Separate internal [first-revision admission](remote-revision-admission.md) and
+[result APIs](remote-revision-result.md) now retain original bindings and support
+exact-attempt workers and predecessor-aware local review. The separate
+[first-revision cleanup API](remote-revision-cleanup.md) now accounts for both
+attempts and permanent/current evidence through explicit sealed subset removal.
+Next: subsequent same-host revisions and check-bearing lifecycle/results; only
+then expose a
 separately bounded authenticated upload/preparation/submission/collection/cleanup
 protocol and model tools.
 The existing 8 KiB read-only protocol must not be repurposed to accept this payload

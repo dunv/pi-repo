@@ -3,9 +3,14 @@
 **Source-only; NOT an available remote execution workflow.** This slice adds
 one-shot admission and worker authorization for the FIRST candidate prepared by
 [remote revision preparation](remote-revision.md). No tool/SSH operation, installed
-runtime, Nix pin, authentication preparation or approval is changed. Result export,
-status/log transport, subsequent revisions and remote cleanup still refuse
-revision-bearing tasks. Do not opt in a live runtime until that full lifecycle and
+runtime, Nix pin, authentication preparation or approval is changed. Initial result export still refuses revision-bearing tasks; a separate
+[first-revision result API](remote-revision-result.md) now supports complete
+first-attempt results and predecessor-aware local mirrors. Source-only
+[protocol-3 inspection/log APIs](admission-log.md) now preserve revision admission
+uncertainty and receipt-bound logs. The separate [first-revision cleanup API](remote-revision-cleanup.md)
+now guards exact original/current claims, scopes and sealed subset removal.
+Subsequent revisions and complete mutation/source/result/cleanup transport remain
+unsupported. Do not opt in a live runtime until that full lifecycle and
 its dedicated remote v2 operator evidence views are implemented and approved.
 
 ## Separate identity, no rewritten task
@@ -90,7 +95,9 @@ controller death, so a completion marker is NOT required to start that exact
 receipted worker. Existing per-attempt `started.json` remains the one-shot model
 execution claim; containment and source-review integrity checks still run.
 
-Initial and foreign-attempt entry points refuse even after admission. The original
+Initial and foreign-attempt entry points refuse even after admission. The explicit
+first-revision worker guard also refuses either dedicated revision cleanup control
+file, including a PLANNED transaction before closing=true. The original
 nonce/model are never interpreted as the new worker. Ordinary collection/cleanup
 still refuse ANY candidate claim, including corrupt/incomplete claims and
 already-closing initial cleanup plans. No initial helper bypass is added.
@@ -117,7 +124,9 @@ All responses say accepted=false and recovery=INSPECT_ONLY.
 The older preparation inspector still describes historical preparation. Once an
 admission claim or mutable admission/worker evidence exists, it returns
 workerAdmitted=null rather than falsely saying no worker was admitted. Use the admission inspector for queue evidence. This does
-not widen the existing read-only SSH protocol or add result/log transport.
+not widen the read-only SSH payload limits or add result transport. The separate
+protocol-3 inspection/log slice carries this exact inspector projection and
+explicit receipted logs without installing an endpoint.
 
 ## Verification
 

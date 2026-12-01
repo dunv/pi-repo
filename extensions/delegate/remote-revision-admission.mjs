@@ -11,7 +11,7 @@ import { withTaskLock, withAdmissionLock } from './lock.mjs';
 import { assertPreparationReady } from './preparation-records.mjs';
 import { admissionRecords, admissionPlanHash, admissionBriefHash, admissionGroup, durableRecord, recordHash, validateReceipt,
   reserveAdmissionNonce, assertNonceReservation, assertRegisteredAdmissionWorktree, INTENT, RECEIPT, COMPLETE } from './admission-records.mjs';
-import { revisionClaim, revisionHash, revisionRecord, revisionAdmissionClaimName, assertRevisionAttempt } from './remote-revision-records.mjs';
+import { revisionClaim, revisionHash, revisionRecord, revisionAdmissionClaimName, assertRevisionAttempt, REVISION_CLEANUP_PLAN, REVISION_CLEANUP_CLOSING } from './remote-revision-records.mjs';
 import { remoteRevisionEvidence, originalRevisionIdle } from './remote-revision.mjs';
 import { assertTaskEnvironment, validateEnvironmentRoute } from './environments.mjs';
 import { validatePolicy } from './prepared.mjs';
@@ -43,11 +43,16 @@ function request(input, admission) {
 }
 async function permanent(runtime, candidate) {
   const claim = await optional(join(runtime.state, '.locks', revisionAdmissionClaimName(candidate.attempt)));
-  if (claim && (!keys(claim, ['version', 'task', 'attempt', 'nonce', 'preparationClaimHash', 'recordedAt']) || claim.version !== 1
-    || claim.task !== candidate.task || claim.attempt !== candidate.attempt || !isUUID(claim.nonce)
-    || claim.nonce === candidate.nonce || claim.nonce === candidate.previousNonce || claim.preparationClaimHash !== revisionHash(candidate) || !time(claim.recordedAt))) fail();
+  if (claim) validateRevisionAdmissionClaim(claim, candidate);
   return claim;
 }
+export function validateRevisionAdmissionClaim(claim, candidate) {
+  if (!keys(claim, ['version', 'task', 'attempt', 'nonce', 'preparationClaimHash', 'recordedAt']) || claim.version !== 1
+    || claim.task !== candidate.task || claim.attempt !== candidate.attempt || !isUUID(claim.nonce)
+    || claim.nonce === candidate.nonce || claim.nonce === candidate.previousNonce || claim.preparationClaimHash !== revisionHash(candidate) || !time(claim.recordedAt)) fail();
+  return claim;
+}
+export async function remoteRevisionAdmissionClaim(runtime, candidate) { return permanent(runtime, candidate); }
 async function candidateFor(runtime, input) {
   const candidate = await revisionClaim(runtime, input.task);
   if (!candidate || candidate.attempt !== input.attempt || !sameHost(candidate.host, input.expectedHost)) fail();
@@ -83,7 +88,18 @@ async function records(runtime, candidate, evidence, claim) {
   const directory = evidence.directory;
   const intent = await optional(join(directory, INTENT)), receipt = await optional(join(directory, RECEIPT));
   const complete = await optional(join(directory, COMPLETE)), submission = await optional(join(directory, 'submission.json'));
+  const result = validateRevisionAdmissionRecords(candidate, evidence, { claim, intent, receipt, complete, submission });
+  if (result?.intent) await assertNonceReservation(runtime, claim.nonce);
+  return result;
+}
+// Pure binding validation for authorized cleanup copies; never current queue or
+// scope evidence, and never permission to repair/replay an incomplete attempt.
+export function validateRevisionAdmissionRecords(candidate, evidence, records) {
+  if (!keys(records, ['claim', 'intent', 'receipt', 'complete', 'submission'])) fail();
+  for (const value of Object.values(records)) if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value))) fail();
+  const { claim, intent, receipt, complete, submission } = records;
   if (!claim) { if (intent || receipt || complete || submission) fail(); return null; }
+  validateRevisionAdmissionClaim(claim, candidate);
   if (!intent) { if (receipt || complete || submission) fail(); return { claim, intent, receipt, complete, submission }; }
   if (!evidence.complete || !keys(intent, ['version', 'task', 'attempt', 'nonce', 'claimHash', 'preparationHash', 'namespace', 'runtime', 'argv', 'group', 'recordedAt'])
     || intent.version !== 1 || intent.task !== candidate.task || intent.attempt !== candidate.attempt || intent.nonce !== claim.nonce
@@ -92,7 +108,6 @@ async function records(runtime, candidate, evidence, claim) {
     || intent.group !== admissionGroup(intent.namespace) || !Array.isArray(intent.argv) || intent.argv.length !== 4
     || typeof intent.argv[0] !== 'string' || !intent.argv[0].startsWith('/') || intent.argv[1] !== intent.runtime.path
     || intent.argv[2] !== candidate.task || intent.argv[3] !== candidate.attempt) fail();
-  await assertNonceReservation(runtime, claim.nonce);
   if (submission && (!keys(submission, ['nonce']) || submission.nonce !== claim.nonce)) fail();
   if (receipt) { validateReceipt(intent, receipt); if (!submission) fail(); }
   if (complete && (!receipt || !keys(complete, ['version', 'task', 'nonce', 'receiptHash', 'recordedAt']) || complete.version !== 1
@@ -172,6 +187,7 @@ export async function admitRemoteRevision(runtimePath, input, { backend, guard =
 // Caller holds a shared task lock. Only this exact candidate can launch; the
 // initial entry point always refuses a revision claim. No mutable task pointer.
 export async function assertRemoteRevisionLaunch(task, runtimePath, runtime, attempt) {
+  if (await exists(join(task.directory, REVISION_CLEANUP_PLAN)) || await exists(join(task.directory, REVISION_CLEANUP_CLOSING))) fail();
   const candidate = await candidateFor(runtime, { task: task.id, attempt, expectedHost: task.executionHost });
   const evidence = await prepared(task, runtime, runtimePath, candidate), claim = await permanent(runtime, candidate);
   const current = await records(runtime, candidate, evidence, claim);
@@ -180,6 +196,20 @@ export async function assertRemoteRevisionLaunch(task, runtimePath, runtime, att
   await fresh(task, runtime, evidence);
   return { attempt, nonce: claim.nonce, plan: evidence.plan };
 }
+// Trusted collection primitive: caller MUST retain the exclusive task lock.
+// This validates identity/complete admission, not source freshness (workers edit
+// source) or stopped descendants. Those need independent current idle guards.
+export async function loadRemoteRevisionAdmission(runtimePath, runtime, input) {
+  if (!keys(input, ['task', 'attempt', 'expectedHost', 'expectedNonce']) || !isUUID(input.task) || !isUUID(input.attempt)
+    || !validHost(input.expectedHost) || !isUUID(input.expectedNonce)) fail();
+  const req = structuredClone(input), task = await loadWorkspace(runtime, req.task), candidate = await candidateFor(runtime, req);
+  const preparation = await prepared(task, runtime, runtimePath, candidate), claim = await permanent(runtime, candidate);
+  const admission = await records(runtime, candidate, preparation, claim);
+  if (!admission?.complete || claim.nonce !== req.expectedNonce || admission.intent.namespace !== task.namespace
+    || !same(admission.intent.argv, [runtime.launcher, runtimePath, task.id, req.attempt])) fail();
+  return { task, candidate, preparation, admission };
+}
+
 export async function inspectRemoteRevisionAdmission(runtimePath, input, { backend } = {}) {
   const req = request(input, false);
   try {

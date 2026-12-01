@@ -2,9 +2,11 @@
 
 Status: **host-affinity foundation plus a source-only read-only protocol pilot,
 not available remote execution**. [The pilot](host-protocol.md) extracts shared
-local collection and implements fixed SSH describe/status/log plus protocol-2
-`inspect-admission`, but installs no endpoint and has no SSH submission/source/result
-transfer. A separate [internal admission pilot](admission.md) fences one-shot queue
+local collection and implements fixed SSH describe/status/log plus protocol-3
+initial/revision admission inspection and [receipt-bound logs](admission-log.md),
+but installs no endpoint and has no SSH submission/source/result transfer. Old
+protocols 1/2 refuse; compatible client/runner/operator publication/pins remain
+separate, without version fallback. A separate [internal admission pilot](admission.md) fences one-shot queue
 actions for existing v2 workspaces; only its read-only evidence inspector is exposed
 by the protocol. The [bounded source/preparation pilot](source-transfer.md) adds
 internal snapshot/import APIs with permanent replay fences, not an SSH upload or
@@ -20,9 +22,15 @@ preparation/admission remains inspect-only; closing is not a reconciliation shor
 candidate in the same workspace, without changing initial task bindings or issuing
 a queue action. A separate internal [first-revision admission pilot](remote-revision-admission.md)
 now admits that exact candidate with independent nonce/receipt-based worker
-authorization, without rewriting the initial manifest. Revision result/cleanup,
-transport and approved remote operator views remain gates; pending claims
-deliberately block old launch and cleanup paths.
+authorization, without rewriting the initial manifest. Full revision lifecycle,
+transport and approved remote operator views remain gates. The separate internal
+[first-revision result API](remote-revision-result.md) now exports completely
+admitted first revisions and creates predecessor-aware local review mirrors;
+the separate [first-revision cleanup API](remote-revision-cleanup.md) now accounts
+for both attempts and their permanent/current evidence through explicit sealed
+subset removal. Subsequent chaining and complete authenticated mutation/source/
+result/cleanup transport remain unsupported. Pending claims deliberately block old
+launch and initial cleanup paths.
 Updating tools or installing Pueue alone does not enable delegation. Do not expose
 a remote choice in tools until its entire lifecycle is implemented and tested. Existing environments and
 local task capabilities remain unchanged.
@@ -122,6 +130,45 @@ success or absence of descendants. Disconnect must leave admitted work supervise
 remotely. A local proxy job must never be labelled as authoritative worker status.
 Callbacks/notifications are hints to query the remote authority; they cannot
 create completion proof. Reconnection uses status queries, not workload replay.
+
+## Local controller persistence (internal preparation slice)
+
+The separate [controller-intent pilot](controller-intent.md) now retains a bounded
+exact original snapshot, independent local origin identity, local/execution-host
+separation, fixed SSH metadata and preallocated preparation/admission nonces in a
+pre-existing durable private root OUTSIDE source/worktree/disposable/mirror roots.
+Separate permanent local preparation/admission send fences and fsynced intents
+precede single trusted callbacks, with exact immutable request bytes and
+request-bound acknowledgements. [Initial admission](controller-admission.md)
+requires complete unchanged preparation proof and authoritative host raw-source
+verification before queueing or model launch.
+Lost replies, missing payload/markers and ambiguous sends never authorize replay.
+Inspection reports LOCAL evidence only and remoteState=UNVERIFIED; no worker state
+or successful provider outcome is inferred from a historical acknowledgement.
+
+This is not installed authenticated upload or admission transport. No callback,
+operator root, endpoint, tool, source pin, lease or approval is provisioned. The
+admission nonce reservation is not admission; only the separate explicit callback
+can request the host's own one-shot admission. Separate [INITIAL result retention
+and local review handoff](controller-result.md) now preserve the independent original
+binding, full result envelope and historical inert mirror materialization through
+one-shot collection/review fences. [FIRST-revision controller intent/preparation](controller-revision.md)
+now freezes one candidate and preallocated role IDs against that retained initial
+result before a separately fenced preparation callback. Separate [controller revision
+admission](controller-revision-admission.md) now sends the preallocated JOB nonce
+only after the complete recorded preparation prefix. Separate [controller revision
+result/review](controller-revision-result.md) now retains the independent INITIAL
+predecessor/current envelope and explicitly materializes inert local mirrors.
+Separate [controller LOCAL mirror cleanup](controller-mirror-cleanup.md) now binds
+retained review/materialization and current exact filesystem guards with explicit
+same-intent subset continuation, never remote deletion or permanent local disposal
+claims. Separate [controller REMOTE cleanup dispatch](controller-remote-cleanup.md)
+now fences one INITIAL/FIRST send against complete retained result/review proof and
+independently expected remote roots. Lost replies remain inspect-only; the host's
+explicit subset continuation is not automatically exposed by the controller.
+Separately versioned bounded authenticated payload/cleanup transport and installed
+tool integration remain missing. The existing read-only protocol 3 cannot carry
+these source bytes or cleanup requests.
 
 ## Source and result transfer invariants
 
