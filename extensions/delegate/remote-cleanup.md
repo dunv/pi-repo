@@ -57,6 +57,10 @@ parents must be canonical, private, disjoint, unchanged directories. Configured
 remote-preparation/admission v1, v2 environment and worker-slice prerequisites are
 required; these flags do not prove isolation, model readiness or resource limits.
 A changed/missing old runtime blocks; cleanup never adopts the new configuration.
+Descriptive `task.owner` metadata uses the same bounded Pi session-ID validator as
+preparation/controller intent, including Taskboard-named sessions. Transaction IDs
+remain UUIDs. This does not change result/nonce/runtime/source/liveness gates or
+grant owner metadata any deletion authority.
 
 ## Initial gates under one exclusive task lock
 

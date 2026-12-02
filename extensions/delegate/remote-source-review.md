@@ -6,8 +6,10 @@ through one fixed-command authenticated SSH transport and the existing delegate
 tools. Model-free tests exercise the complete path, including the actual Pi tool
 entry points, fake SSH processes and real temporary host lifecycle APIs.
 
-**Not deployed or live-verified.** No operator configuration, endpoint, remote
-policy/auth runtime, SSH key or source pin is installed by these source changes.
+**Source changes alone do not install or activate this workflow.** No operator
+configuration, endpoint, remote policy/auth runtime, SSH key or source pin is
+installed by these source changes. Deployment/live evidence belongs in the owning
+Nix repositories' runbooks; it does not certify later source revisions.
 Local tools remain the default. Missing/disabled/changed approval refuses a remote
 selection; it never creates a local worker as fallback. Discovery is not live
 model/auth/resource readiness. Enable only under separately reviewed remote v2
@@ -28,6 +30,35 @@ relaxation and cleanup reconciliation/subset redispatch are NOT part of this
 milestone. A remote handle passed to delegate_revise refuses rather than creating
 a local follow-up. Keep the existing host/workspace for future explicitly
 supported revisions; failure is not migration permission.
+
+## Named main sessions and pre-dispatch failures
+
+`owner.session` is descriptive metadata, not a transaction UUID or a custody
+check. `owner.mjs` accepts bounded Pi session IDs: 1–256 ASCII letters/digits,
+`-`, `_`, `.`, starting and ending alphanumerically. This includes Taskboard's
+`tb-...-explain` IDs as well as ordinary UUID sessions. The optional name retains
+its 80-character/no-C0-or-DEL bound. Local session-file paths are never sent.
+Task, request, preparation/admission nonce and revision identities remain UUIDs;
+no replay, source, isolation or cleanup guard is relaxed.
+
+The controller, host preparer and cleanup-plan validator share this validator. The high-level tool
+rejects malformed owner metadata **before handshake, task allocation or source
+export**, with `INVALID_OWNER_BEFORE_SUBMISSION`. The real-tool fixture runs the
+complete remote lifecycle with an actual persistent SDK SessionManager using a
+Taskboard-named ID, not only a stub or a synthetic UUID owner.
+
+A local source/preparation or intent-handoff failure before entering preparation
+dispatch reports that no remote preparation/admission was attempted **by that
+call**, preserving the allocated handle and any local records. It does not claim
+that a bundle exists or that the task has no historical remote state. Once
+preparation dispatch is entered, errors remain conservatively unknown even if
+that function may have refused before sending. Lost replies never become a safe
+retry, marker repair, new UUID or local fallback. No automatic replay is added.
+
+The original native-session failure `71824aec-c236-4dc9-86c2-8d0463bdcd80`
+exposed the UUID-only owner assumption before a controller intent was written.
+It is not resumed/recreated by this fix. Compatible publication/pins, independently
+reviewed remote policy and explicit deployment/live-test approvals remain required.
 
 ## Tool usage once explicitly provisioned/approved
 

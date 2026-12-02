@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { privateJSON, digest } from './core.mjs';
 import { keys, validHost, isUUID } from './host-protocol.mjs';
+import { validRemoteOwner } from './owner.mjs';
 import { contract, absolute, RemoteReviewError } from './remote-review-protocol.mjs';
 import { requestRemoteReview, remoteReviewSender, remoteReviewInvocation } from './remote-review-client.mjs';
 import { createControllerIntent, dispatchControllerPreparation, dispatchControllerAdmission, inspectControllerIntent,
@@ -56,23 +57,35 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
   const cfg = configuration(options);
   if (input.executionHost !== cfg.transport.expectedHost.id || input.environment !== 'source-review' || input.profile !== undefined || input.checks?.length !== 0
     || typeof input.brief !== 'string' || !input.brief.trim() || input.brief.length > 32000) throw new RemoteReviewError('INVALID_REQUEST');
+  // Pi permits named session IDs (including Taskboard's tb-...-explain), not
+  // just UUIDs. Reject malformed descriptive metadata before even a handshake
+  // or task allocation; task/admission identifiers remain strict UUIDs.
+  if (owner?.name !== undefined && typeof owner.name !== 'string') throw new RemoteReviewError('INVALID_OWNER_BEFORE_SUBMISSION');
+  const remoteOwner = { session: owner?.session, ...(owner?.name ? { name: owner.name.slice(0, 80) } : {}) };
+  if (!validRemoteOwner(remoteOwner)) throw new RemoteReviewError('INVALID_OWNER_BEFORE_SUBMISSION');
   // Handshake before source export/disclosure. No model/auth probe or bootstrap.
   const description = await describeRemoteReview(cfg), selected = description.models.find(m => m.id === input.model);
   if (!selected || input.backend !== undefined && input.backend !== selected.backend || !selected.thinking.includes(input.thinking)) throw new RemoteReviewError('UNSUPPORTED_ROUTE');
   const task = randomUUID(), handle = remoteReviewHandle(task), expectedHost = cfg.transport.expectedHost;
+  let dispatchAttempted = false;
   try {
     const intent = await createControllerIntent({ task, preparationNonce: randomUUID(), admissionNonce: randomUUID(), expectedHost,
       plan: { environment: 'source-review', backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief, checks: [] },
-      owner: { session: owner.session, ...(owner.name ? { name: owner.name.slice(0, 80) } : {}) } }, { ...cfg, repo: input.repo, guard });
+      owner: remoteOwner }, { ...cfg, repo: input.repo, guard });
     const query = { task, expectedHost, expectedFingerprint: intent.fingerprint };
     await onIntent({ task: handle, executionHost: expectedHost, fingerprint: intent.fingerprint, nonce: intent.admissionNonce });
+    // Once entered, dispatch may have sent or fenced work even if it throws.
+    dispatchAttempted = true;
     await dispatchControllerPreparation(query, { ...cfg, guard });
     guard(); await dispatchControllerAdmission(query, { ...cfg, guard });
     const current = await status(await openTask(handle, cfg)); guard();
     return { task: handle, executionHost: expectedHost, nonce: intent.admissionNonce, status: current, environment: 'source-review',
       backend: selected.backend, model: selected.model, thinking: input.thinking, controllerFingerprint: intent.fingerprint,
       reviewRequired: true, accepted: false, fallback: false };
-  } catch { throw new Error(`Remote source-review task ${handle} retained. Outcome may be unknown; inspect this handle, never resubmit or fall back locally.`); }
+  } catch {
+    if (!dispatchAttempted) throw new Error(`Local preparation/handoff for remote source-review task ${handle} failed before dispatch. No remote preparation/admission was attempted by this call. Retain any local records; inspect this handle, never resubmit automatically or fall back locally.`);
+    throw new Error(`Remote source-review task ${handle} retained. Outcome may be unknown; inspect this handle, never resubmit or fall back locally.`);
+  }
 }
 /**
  * @param {string} handle

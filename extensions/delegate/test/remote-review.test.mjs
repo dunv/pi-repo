@@ -65,7 +65,8 @@ for (const operation of ['prepare', 'admit', 'collect', 'remote-cleanup']) {
     let handle;
     if (['prepare', 'admit'].includes(operation)) {
       await writeFile(f.modePath, 'disconnect-' + operation);
-      await assert.rejects(submit(f, { onIntent: entry => { handle = entry.task; } }), error => error.message.includes(handle) && !error.message.includes('PRIVATE_'));
+      await assert.rejects(submit(f, { onIntent: entry => { handle = entry.task; } }), error => error.message.includes(handle)
+        && error.message.includes('Outcome may be unknown') && !error.message.includes('before dispatch') && !error.message.includes('PRIVATE_'));
       await writeFile(f.modePath, '');
       const inspection = await inspectRemoteReview(handle, f.options);
       assert.equal(inspection.controller[operation === 'prepare' ? 'preparationDispatch' : 'admissionDispatch'], 'SEND_RECORDED');
@@ -86,6 +87,38 @@ for (const operation of ['prepare', 'admit', 'collect', 'remote-cleanup']) {
     await absent(f.repo + '.worktrees');
   }));
 }
+
+test('malformed owner metadata fails before handshake, handle allocation or controller/remote mutation', () => reviewFixture(async f => {
+  for (const patch of [{ session: 'bad/id' }, { session: '' }, { session: 'a'.repeat(257) }, { name: 7 }, { name: 'line\nbreak' }]) {
+    await assert.rejects(submitRemoteReview(f.input, { ...f.owner, ...patch }, f.options), error =>
+      error.code === 'INVALID_OWNER_BEFORE_SUBMISSION' && !error.message.includes('remote-review:'));
+  }
+  assert.deepEqual(await f.frames(), []); assert.deepEqual(await readdir(f.local.controllerRoot), []);
+  assert.deepEqual(JSON.parse(await readFile(f.rowsPath)), []);
+}));
+
+test('local source failure reports no mutation dispatch by this call, without fabricating a retained task or exposing errors', () => reviewFixture(async f => {
+  await writeFile(join(f.repo, '.agents'), 'unsupported agent control input');
+  await assert.rejects(submit(f), error => error.message.includes('failed before dispatch')
+    && error.message.includes('No remote preparation/admission was attempted by this call')
+    && !error.message.includes('Outcome may be unknown') && !error.message.includes('task retained'));
+  assert.ok((await f.frames()).every(r => r.operation === 'describe'));
+  assert.deepEqual(JSON.parse(await readFile(f.rowsPath)), []);
+  assert.deepEqual((await readdir(f.local.controllerRoot)).filter(n => n !== '.locks'), []);
+}));
+
+test('local handoff failure retains a complete local intent but never attempts remote preparation/admission', () => reviewFixture(async f => {
+  let handle;
+  await assert.rejects(submit(f, { onIntent: entry => { handle = entry.task; throw new Error('PRIVATE_HANDOFF_ERROR'); } }), error =>
+    error.message.includes(handle) && error.message.includes('failed before dispatch') && !error.message.includes('PRIVATE_'));
+  assert.ok((await lstat(join(f.local.controllerRoot, taskId(handle), 'intent-complete.json'))).isFile());
+  assert.ok((await f.frames()).every(r => r.operation === 'describe'));
+  assert.deepEqual(JSON.parse(await readFile(f.rowsPath)), []);
+  const inspected = await inspectRemoteReview(handle, f.options);
+  assert.equal(inspected.controller.localIntent, 'READY');
+  assert.equal(inspected.controller.preparationDispatch, 'NOT_CLAIMED');
+  assert.equal(inspected.controller.admissionDispatch, 'NOT_CLAIMED');
+}));
 
 test('unsupported environment/route/host/checks never creates an intent or submits work', () => reviewFixture(async f => {
   for (const patch of [{ environment: 'implementation' }, { checks: [{ kind: 'test', targets: ['anything'] }] }, { profile: 'fixture' },

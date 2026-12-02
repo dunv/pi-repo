@@ -21,6 +21,7 @@ import { admissionRecords, validateAdmissionRecords, admissionPlanHash, assertNo
 import { assertPreparationReady, validatePreparationRecords, preparationClaim } from './preparation-records.mjs';
 import { assertTaskEnvironment, validateEnvironmentRoute } from './environments.mjs';
 import { keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
+import { validRemoteOwner } from './owner.mjs';
 import { CLEANUP_LIMITS, captureCleanupTree, removeCleanupTree, validateCleanupTree, validCleanupIdentity } from './cleanup-tree.mjs';
 
 export const REMOTE_CLEANUP_PLAN = 'remote-cleanup.json', REMOTE_CLEANUP_CLOSING = 'remote-cleanup-closing.json';
@@ -121,7 +122,7 @@ function validatePlan(plan, context, req) {
     || plan.resultFingerprint !== req.expectedFingerprint || !task || task.version !== 2 || task.id !== req.task
     || (!revision && task.nonce !== req.expectedNonce) || !sameHost(task.executionHost, req.expectedHost) || task.closing !== undefined
     || task.remotePreparation !== 1 || task.remoteAdmission !== 1 || task.attempt !== undefined || task.profile !== undefined
-    || !Array.isArray(task.checks) || task.checks.length || !isUUID(task.namespace) || !isUUID(task.owner?.session)
+    || !Array.isArray(task.checks) || task.checks.length || !isUUID(task.namespace) || !validRemoteOwner(task.owner)
     || task.repo !== target.repo || task.directory !== target.scratch || task.repository?.main !== task.repo || task.repository?.common !== join(task.repo, '.git')
     || task.branch !== `delegate/${task.id}` || task.initiatorLabel !== initiatorLabel(task.owner)
     || task.worktree !== join(target.worktrees, `delegate-${task.initiatorLabel}-${task.id}`)

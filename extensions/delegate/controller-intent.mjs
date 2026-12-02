@@ -14,6 +14,7 @@ import { resultOriginIdentity, remoteSourceBase, openReviewRoot, RESULT_LIMITS, 
 import { cleanupReviewMirror } from './mirror-cleanup.mjs';
 import { sshInvocation } from './host-client.mjs';
 import { HOST_PROTOCOL, keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
+import { validRemoteOwner } from './owner.mjs';
 import { contract as reviewContract } from './remote-review-protocol.mjs';
 
 export const CONTROLLER_LIMITS = Object.freeze({ control: 1024 * 1024, source: SOURCE_LIMITS.envelope + 1, request: SOURCE_LIMITS.envelope + 1024 * 1024 });
@@ -175,8 +176,7 @@ function createInput(input) {
     || typeof input.plan.model !== 'string' || input.plan.model.length > 256 || typeof input.plan.thinking !== 'string' || input.plan.thinking.length > 16
     || typeof input.plan.brief !== 'string' || !input.plan.brief.trim() || input.plan.brief.length > 32000
     || !Array.isArray(input.plan.checks) || input.plan.checks.length
-    || !keys(input.owner, ['session', 'name'], ['session']) || !isUUID(input.owner.session)
-    || input.owner.name !== undefined && (typeof input.owner.name !== 'string' || input.owner.name.length > 80 || /[\x00-\x1f\x7f]/.test(input.owner.name))) {
+    || !validRemoteOwner(input.owner)) {
     throw new ControllerIntentError('INVALID_INPUT');
   }
   try { validateInput({ ...input.plan, repo: '/controller-origin' }); } catch { throw new ControllerIntentError('INVALID_INPUT'); }

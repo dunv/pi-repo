@@ -9,6 +9,7 @@ import { repositoryIdentity } from './repository.mjs';
 import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace } from './workspace.mjs';
 import { keys, isUUID, sameHost } from './host-protocol.mjs';
+import { validRemoteOwner } from './owner.mjs';
 import { withAdmissionLock, withTaskLock } from './lock.mjs';
 import { reserveAdmissionNonce, assertNonceReservation, syncTask } from './admission-records.mjs';
 import { validateSourceSnapshot, verifySourceBaseline, sourceTrees, transportGit, gitObjectId } from './source-transfer.mjs';
@@ -38,8 +39,7 @@ function inputPlan(input, namespace) {
   if (!keys(input, ['task', 'nonce', 'expectedHost', 'source', 'plan', 'owner']) || !isUUID(input.task) || !isUUID(input.nonce) || !isUUID(namespace)
     || !keys(input.plan, ['environment', 'backend', 'model', 'thinking', 'brief', 'checks'])
     || !['source-review', 'implementation'].includes(input.plan.environment) || !Array.isArray(input.plan.checks) || input.plan.checks.length
-    || typeof input.plan.brief !== 'string' || !keys(input.owner, ['session', 'name'], ['session']) || !isUUID(input.owner.session)
-    || (input.owner.name !== undefined && (typeof input.owner.name !== 'string' || input.owner.name.length > 80 || /[\x00-\x1f\x7f]/.test(input.owner.name)))) {
+    || typeof input.plan.brief !== 'string' || !validRemoteOwner(input.owner)) {
     throw new PreparationError('INVALID_INPUT');
   }
   const plan = { ...input.plan, checks: [] }, owner = { ...input.owner };

@@ -76,6 +76,20 @@ test('private shallow import preserves the exact baseline, registered identity a
   assert.deepEqual(await readdir(f.root), [f.input.task, f.input.task + '.worktrees']);
 }));
 
+test('named Pi owner sessions are descriptive metadata; task, nonce and namespace IDs remain UUIDs', () => fixture(async f => {
+  const session = 'tb-815105884b414450a18ab39444cbdc98-explain';
+  const owner = { session, name: 'Taskboard explanation session' };
+  for (const patch of [{ task: session }, { nonce: session }, { owner: { session: 'bad/path' } }, { owner: { session, file: '/never-transferred/session' } }]) {
+    await assert.rejects(f.prepare({ ...f.input, owner, ...patch }), error => error.code === 'INVALID_INPUT');
+  }
+  await assert.rejects(f.prepare({ ...f.input, owner }, { namespace: session }), error => error.code === 'INVALID_INPUT');
+  assert.deepEqual(await readdir(f.root), []);
+  await f.prepare({ ...f.input, owner });
+  const task = await loadWorkspace(f.runtime, f.input.task);
+  assert.deepEqual(task.owner, owner);
+  await assertPreparationReady(task, f.runtime, f.runtimePath);
+}));
+
 test('prepared source can enter the existing one-shot admission API with a distinct admission nonce; no real worker executes', () => fixture(async f => {
   await f.prepare(); const task = await loadWorkspace(f.runtime, f.input.task);
   let row, adds = 0, enqueues = 0;

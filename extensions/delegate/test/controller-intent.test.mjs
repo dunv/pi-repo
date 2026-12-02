@@ -165,7 +165,9 @@ test('root must pre-exist outside Git, worktrees, disposable state and mirrors; 
 test('malformed native routes/checks/IDs and mutable SSH options refuse without claiming or contacting anything', () => fixture(async f => {
   for (const change of [r => { r.plan.backend = 'automatic'; }, r => { r.plan.model = 'anthropic/claude-sonnet-4-6'; },
     r => { r.plan.thinking = 'guess'; }, r => { r.plan.profile = 'bootstrap'; }, r => { r.plan.checks = [{ kind: 'test', targets: ['anything'] }]; },
-    r => { r.admissionNonce = r.preparationNonce; }, r => { r.task = r.preparationNonce; }, r => { r.owner.file = '/private/session'; }]) {
+    r => { r.admissionNonce = r.preparationNonce; }, r => { r.task = r.preparationNonce; }, r => { r.owner.file = '/private/session'; },
+    r => { r.task = 'tb-session-explain'; }, r => { r.preparationNonce = 'tb-session-explain'; },
+    r => { r.admissionNonce = 'tb-session-explain'; }, r => { r.owner.session = '../session'; }]) {
     const input = structuredClone(f.input); change(input); await assert.rejects(f.create(input));
   }
   await assert.rejects(f.create(f.input, { ...f.options, transport: { ...f.options.transport, args: ['--unsafe'] } }));

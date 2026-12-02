@@ -4,23 +4,29 @@ import assert from 'node:assert/strict';
 import { writeFile, readFile, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadExtensions, createExtensionRuntime } from '../../../node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js';
+import { SessionManager } from '../../../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
 import { reviewFixture } from './remote-review-fixture.mjs';
 
 async function host(f) {
-  const api = createExtensionRuntime(), entries = []; api.appendEntry = (type, data) => entries.push({ type, data });
+  const sessionManager = SessionManager.create(f.repo, join(f.dir, 'main-sessions'), { id: f.owner.session });
+  sessionManager.appendMessage({ role: 'user', content: 'Model-free remote tool fixture.', timestamp: Date.now() });
+  sessionManager.appendSessionInfo(f.owner.name);
+  const api = createExtensionRuntime(), entries = [];
+  api.appendEntry = (type, data) => { entries.push({ type, data }); sessionManager.appendCustomEntry(type, data); };
   const loaded = await loadExtensions([new URL('../index.ts', import.meta.url).pathname], f.repo, undefined, api); assert.deepEqual(loaded.errors, []);
   const tools = new Map([...loaded.extensions[0].tools.values()].map(t => [t.definition.name, t.definition]));
   const runtimePath = join(f.dir, 'local-runtime.json'); await writeFile(runtimePath, JSON.stringify({ ...f.runtime, ...f.local.options.runtime }));
   const env = { PI_DELEGATE_RUNTIME: runtimePath, PI_DELEGATE_REMOTE_REVIEW: f.configPath, PI_PUEUE_NAMESPACE: '' };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]])); Object.assign(process.env, env);
   const ctx = { hasUI: false, modelRegistry: { find: () => assert.fail('remote must not select from local registry'), getAll: () => [] },
-    sessionManager: { getSessionFile: () => join(f.dir, 'main-session.jsonl'), getSessionId: () => f.owner.session, getSessionName: () => f.owner.name },
+    sessionManager,
     executeTool: () => assert.fail('remote path must not use local Pueue or Git diff panel') };
-  return { entries, tools, invoke: async (name, input) => JSON.parse((await tools.get(name).execute('fixture', input, undefined, undefined, ctx)).content[0].text),
+  return { entries, tools, sessionManager, invoke: async (name, input) => JSON.parse((await tools.get(name).execute('fixture', input, undefined, undefined, ctx)).content[0].text),
     close: () => { for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value; } };
 }
 
-test('real delegate tools expose an explicitly selected source-review host and complete its remote lifecycle without a local proxy', () => reviewFixture(async f => {
+test('real delegate tools complete a Taskboard-named main session remote lifecycle without a local proxy', () => reviewFixture(async f => {
+  f.owner.session = 'tb-815105884b414450a18ab39444cbdc98-explain';
   const h = await host(f);
   try {
     const executionHost = f.input.executionHost;
@@ -29,6 +35,8 @@ test('real delegate tools expose an explicitly selected source-review host and c
     const environments = await h.invoke('delegate_environments', { executionHost }); assert.deepEqual(environments.environments.map(e => e.id), ['source-review']);
     assert.equal(environments.environments[0].capabilities.source, 'read-only'); assert.equal(environments.readinessVerified, false);
     const task = await h.invoke('delegate_task', f.input); assert.match(task.task, /^remote-review:/); assert.equal(task.status.phase, 'QUEUED');
+    const manifest = JSON.parse(await readFile(join(f.runtime.state, task.task.slice('remote-review:'.length), 'task.json')));
+    assert.equal(manifest.owner.session, f.owner.session); assert.equal(manifest.owner.file, undefined);
     assert.ok(h.entries.some(e => e.type === 'pi.delegate.remote-review.v1' && e.data.task === task.task));
     const queued = await h.invoke('delegate_review', { task: task.task, statusOnly: true }); assert.equal(queued.status.phase, 'QUEUED');
     await assert.rejects(h.invoke('delegate_revise', { task: task.task, brief: 'Do not migrate to local.' }), /no local fallback/);
@@ -43,6 +51,8 @@ test('real delegate tools expose an explicitly selected source-review host and c
     assert.equal(cleanup.remoteCleanupDispatch, 'ACKNOWLEDGED'); assert.equal(cleanup.localCleanup, 'ACKNOWLEDGED');
     assert.ok(h.entries.some(e => e.type === 'pi.delegate.remote-review-cleaned.v1'));
     assert.ok((await lstat(review.resultFile)).isFile()); assert.ok(!JSON.stringify(review).includes('UNTRUSTED fixture report'));
+    assert.equal(h.sessionManager.getSessionId(), f.owner.session);
+    assert.ok((await lstat(h.sessionManager.getSessionFile())).isFile());
     assert.equal((await f.frames()).filter(f => f.operation === 'remote-cleanup').length, 1);
   } finally { h.close(); }
 }));

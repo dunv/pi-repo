@@ -49,8 +49,16 @@ dispatchControllerAdmission({task, expectedHost, expectedFingerprint},
   {...options, send})
 ```
 
-All IDs are preallocated full UUIDs, distinct by role. No IDs are generated,
-replaced or looked up by title. The operator supplies options:
+Task and preparation/admission nonce IDs are preallocated full UUIDs, distinct
+by role. No transaction IDs are generated, replaced or looked up by title.
+`owner.session` is descriptive Pi session metadata, not one of those transaction
+IDs: it accepts the documented Pi session-ID alphabet (ASCII letters/digits,
+`-`, `_`, `.`; alphanumeric first/last), bounded to 256 characters. UUID owners
+remain valid, as do Taskboard IDs such as `tb-815105884b414450a18ab39444cbdc98-explain`.
+The optional name remains bounded to 80 characters without C0/DEL controls.
+Owner metadata does not grant custody, replay or cleanup authority.
+
+The operator supplies options:
 
 - pre-existing canonical private `controllerRoot` and `mirrorRoot`;
 - local `runtime` Git/flock/HOME/PATH settings, optional SSH/execution-host ID and

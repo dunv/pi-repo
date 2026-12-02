@@ -99,8 +99,12 @@ Input has exactly `{task, nonce, expectedHost, source, plan, owner}`:
 - plan is exactly `{environment, backend, model, thinking, brief, checks}`;
   source-review/implementation only, checks empty, no profile. Exact runtime route,
   effort and policy validation still apply. No free-form command/path is accepted.
-- owner is `{session, name?}`; the local main-session path is not a remote path and
-  is never copied into the remote task manifest.
+- owner is `{session, name?}`. The session is descriptive Pi metadata: 1–256
+  ASCII letters/digits/`-`/`_`/`.` with alphanumeric first/last characters, not
+  necessarily a UUID (Taskboard uses named sessions). The optional name is at most
+  80 characters without C0/DEL controls. The local main-session path is not a
+  remote path and is never copied into the remote task manifest. This does not
+  relax UUID requirements for tasks/nonces/namespaces or grant lifecycle authority.
 
 Explicit runtime opt-ins are `remotePreparationProtocol: 1`,
 `remoteAdmissionProtocol: 1`, environment v2, containment/disposable protocols and
