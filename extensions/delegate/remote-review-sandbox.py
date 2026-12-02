@@ -1,4 +1,6 @@
-"""Dedicated INITIAL Pi/no-auth source-review v2 operator. No checks/revisions/auth.
+"""Dedicated INITIAL Pi/no-auth v2 operator. No checks/revisions/auth.
+Writable implementation requires a separately sealed remoteExecutionProtocol=2
+runtime and nixos-remote-no-check-v2 policy; old source-review approvals stay RO.
 Host run.mjs retains task lock, exact admission/source and current scope guards.
 This launcher preserves that scope and supplies a private filesystem/Git/HOME.
 """
@@ -109,8 +111,11 @@ def context(argv):
     require(UUID.fullmatch(task_id), 'Invalid task ID')
     runtime_path = store(runtime_path)
     runtime = document(runtime_path)
-    require(runtime.get('environmentProtocol') == 2 and runtime.get('environmentPurposes') == ['source-review'] and runtime.get('profiles') == {}
-            and set(runtime['environments']) == {'source-review'}, 'Explicit source-review-only runtime required')
+    require(runtime.get('remoteExecutionProtocol') in (None, 2), 'Unsupported remote execution version')
+    writable = runtime.get('remoteExecutionProtocol') == 2
+    purposes = ['source-review', 'implementation'] if writable else ['source-review']
+    require(runtime.get('environmentProtocol') == 2 and runtime.get('environmentPurposes') == purposes and runtime.get('profiles') == {}
+            and set(runtime['environments']) == set(purposes), 'Explicit no-check runtime purposes required')
     require(runtime.get('remotePreparationProtocol') == 1 and runtime.get('remoteAdmissionProtocol') == 1 and runtime.get('containmentProtocol') == 1
             and runtime.get('disposableProtocol') == 1 and runtime.get('workerSlice') == 'pi-delegates.slice', 'Remote lifecycle/slice contract required')
     state = private_directory(runtime['state'])
@@ -119,7 +124,7 @@ def context(argv):
     directory = private_directory(state / task_id)
     task = document(directory / 'task.json', True)
     require(task['version'] == 2 and task['id'] == task_id and task['directory'] == str(directory) and task['branch'] == 'delegate/' + task_id
-            and task.get('backend') == 'pi' and task.get('environment') == 'source-review' and task.get('checks') == []
+            and task.get('backend') == 'pi' and task.get('environment') in purposes and task.get('checks') == []
             and task.get('remotePreparation') == 1 and task.get('remoteAdmission') == 1 and 'attempt' not in task and 'profile' not in task
             and not task.get('closing'), 'Unsupported or changed task')
     host = task['executionHost']
@@ -128,14 +133,15 @@ def context(argv):
     private_directory(task['repo'])
     worktree = canonical(task['worktree'])
     require(worktree.parent == pathlib.Path(task['repo'] + '.worktrees') and worktree.name.endswith(task_id) and pathlib.Path.cwd() == worktree, 'Worktree identity mismatch')
-    entry = runtime['environments']['source-review']
-    require(task['execution'] == {'interfaceVersion': 2, 'id': 'source-review', **entry}
-            and entry['capabilities'] == {'source': 'read-only', 'checks': False} and entry['verificationProfiles'] == []
+    environment = task['environment']
+    entry = runtime['environments'][environment]
+    require(task['execution'] == {'interfaceVersion': 2, 'id': environment, **entry}
+            and entry['capabilities'] == {'source': 'writable-worktree' if environment == 'implementation' else 'read-only', 'checks': False} and entry['verificationProfiles'] == []
             and entry['checkLauncher'] is None and entry['routes']['claude'] == [] and task['model'] in entry['routes']['pi'], 'Frozen source-review environment changed')
     seal = entry['policy']; raw = read_bytes(seal['path'])
     require(hashlib.sha256(raw).hexdigest() == seal['sha256'], 'Policy seal mismatch')
     policy = json.loads(raw)
-    require(set(policy) == {'version', 'operator', 'settings'} and policy['version'] == 1 and policy['operator'] == 'nixos-remote-source-review-v1', 'Unsupported remote operator')
+    require(set(policy) == {'version', 'operator', 'settings'} and policy['version'] == 1 and policy['operator'] == ('nixos-remote-no-check-v2' if writable else 'nixos-remote-source-review-v1'), 'Unsupported remote operator')
     settings = policy['settings']
     require(set(settings) == {'entrypoint', 'bwrap', 'node', 'git', 'pi', 'sourceRoot', 'localPiModels', 'caFile'}, 'Invalid operator settings')
     for path in settings.values():
@@ -172,7 +178,7 @@ def main(argv):
     bubble = [settings['bwrap'], '--unshare-all', '--share-net', '--new-session', '--cap-drop', 'ALL', '--ro-bind', '/nix/store', '/nix/store',
               '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--clearenv', '--bind', str(home), '/home/sandbox',
               '--bind', str(shadow), runtime['state'], '--bind', str(directory), str(directory), '--ro-bind', str(stage), str(stage),
-              '--ro-bind', str(worktree), str(worktree), '--ro-bind', str(pointer), str(worktree / '.git'), '--ro-bind', str(runtime_path), str(runtime_path)]
+              '--bind' if task['environment'] == 'implementation' else '--ro-bind', str(worktree), str(worktree), '--ro-bind', str(pointer), str(worktree / '.git'), '--ro-bind', str(runtime_path), str(runtime_path)]
     for name in (*CONTROLS, *OPTIONAL_CONTROLS):
         path = directory / name
         if path.exists():

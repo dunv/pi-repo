@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './core.mjs';
 import { sshInvocation } from './host-client.mjs';
 import { HOST_PROTOCOL, keys, sameHost, validateAdmissionStatus, validateLogSlice } from './host-protocol.mjs';
-import { REMOTE_REVIEW_PROTOCOL, REVIEW_OPERATIONS, contract, RemoteReviewError,
+import { REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL, REVIEW_OPERATIONS, contract, RemoteReviewError,
   validateReviewRequest, validateReviewResponse, responseLimit, hash } from './remote-review-protocol.mjs';
 
 export function remoteReviewInvocation(config, request) {
@@ -16,7 +16,22 @@ export function remoteReviewInvocation(config, request) {
   if (!config.expectedHost) throw new RemoteReviewError('HOST_MISMATCH');
   return { command: plan.command, args: plan.args, env: plan.env, stdin: JSON.stringify(request) + '\n', request };
 }
-function description(value) {
+function description(value, protocol = REMOTE_REVIEW_PROTOCOL) {
+  if (protocol === REMOTE_EXECUTION_PROTOCOL) {
+    if (!keys(value, ['operations', 'interfaceVersion', 'environments', 'checks', 'revisions', 'readinessVerified'])
+      || value.interfaceVersion !== 2 || value.checks !== false || value.revisions !== false || value.readinessVerified !== false
+      || !Array.isArray(value.environments) || JSON.stringify(value.environments.map(e => e?.id)) !== '["source-review","implementation"]') throw new RemoteReviewError('INVALID_RESPONSE');
+    for (const entry of value.environments) {
+      if (!keys(entry, ['id', 'capabilities', 'isolation', 'models', 'verificationProfiles']) || !Array.isArray(entry.verificationProfiles)
+        || entry.verificationProfiles.length || !keys(entry.capabilities, ['source', 'checks']) || entry.capabilities.checks !== false
+        || entry.capabilities.source !== (entry.id === 'source-review' ? 'read-only' : 'writable-worktree')) throw new RemoteReviewError('INVALID_RESPONSE');
+      // Reuse the same bounded exact route/isolation validation as protocol 1.
+      description({ operations: value.operations, environment: 'source-review', interfaceVersion: 2,
+        capabilities: { source: 'read-only', checks: false }, isolation: entry.isolation, models: entry.models,
+        checks: false, revisions: false, readinessVerified: false });
+    }
+    return value;
+  }
   if (!keys(value, ['operations', 'environment', 'interfaceVersion', 'capabilities', 'isolation', 'models', 'checks', 'revisions', 'readinessVerified'])
     || JSON.stringify(value.operations) !== JSON.stringify(REVIEW_OPERATIONS) || value.environment !== 'source-review' || value.interfaceVersion !== 2
     || !keys(value.capabilities, ['source', 'checks']) || value.capabilities.source !== 'read-only' || value.capabilities.checks !== false
@@ -34,7 +49,7 @@ function description(value) {
   return value;
 }
 export async function requestRemoteReview(config, approvedContract, operation, payload) {
-  const request = validateReviewRequest({ protocol: REMOTE_REVIEW_PROTOCOL, requestId: randomUUID(), operation, expectedHost: config.expectedHost,
+  const request = validateReviewRequest({ protocol: contract(approvedContract).protocol, requestId: randomUUID(), operation, expectedHost: config.expectedHost,
     contract: contract(approvedContract), requestHash: digest(JSON.stringify(payload)), payload: structuredClone(payload) });
   const plan = remoteReviewInvocation(config, request), limit = responseLimit(operation);
   const text = await new Promise((resolve, reject) => {
@@ -45,7 +60,7 @@ export async function requestRemoteReview(config, approvedContract, operation, p
   });
   let value;
   try { value = validateReviewResponse(JSON.parse(text), request).result; } catch { throw new RemoteReviewError('INVALID_RESPONSE'); }
-  if (operation === 'describe') description(value);
+  if (operation === 'describe') description(value, approvedContract.protocol);
   if (operation === 'preparation-status') {
     const ready = value.recordStage === 'PREPARATION_RECORDED';
     if (!keys(value, ['task', 'nonce', 'executionHost', 'recordStage', 'preparation', 'nonceReserved', 'runtimeMatches', 'accepted', 'recovery',

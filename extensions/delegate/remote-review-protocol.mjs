@@ -1,10 +1,15 @@
-// Separate source-review payload protocol. Read-only host protocol 3 is unchanged.
+// Separate INITIAL payload protocols: 1 read-only, 2 explicit no-check execution.
+// Read-only host protocol 3 is unchanged.
 import { isAbsolute, normalize } from 'node:path';
 import { digest } from './core.mjs';
 import { SOURCE_LIMITS } from './source-transfer.mjs';
 import { RESULT_LIMITS } from './result-transfer.mjs';
 import { keys, validHost, sameHost, isUUID } from './host-protocol.mjs';
 export const REMOTE_REVIEW_PROTOCOL = 1;
+// Explicitly provisioned INITIAL no-check execution. Protocol 1 remains RO;
+// there is no negotiation downgrade or mutation replay between versions.
+export const REMOTE_EXECUTION_PROTOCOL = 2;
+const supportedProtocol = value => [REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL].includes(value);
 export const REVIEW_OPERATIONS = ['describe', 'prepare', 'admit', 'preparation-status', 'status', 'log', 'collect', 'inspect-cleanup', 'remote-cleanup'];
 export const REVIEW_LIMITS = Object.freeze({ control: 1024 * 1024, request: SOURCE_LIMITS.envelope + 1024 * 1024 + 8192, response: RESULT_LIMITS.envelope + 8192 });
 export const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -16,7 +21,7 @@ export class RemoteReviewError extends Error {
 }
 export function contract(value) {
   if (!keys(value, ['protocol', 'sourceRevision', 'runtimeSha256', 'policySha256', 'sourceRoot', 'stateRoot', 'workerSlice'])
-    || value.protocol !== REMOTE_REVIEW_PROTOCOL || !oid(value.sourceRevision) || !hash(value.runtimeSha256) || !hash(value.policySha256)
+    || !supportedProtocol(value.protocol) || !oid(value.sourceRevision) || !hash(value.runtimeSha256) || !hash(value.policySha256)
     || !absolute(value.sourceRoot) || !absolute(value.stateRoot) || value.sourceRoot === '/' || value.stateRoot === '/'
     || inside(value.sourceRoot, value.stateRoot) || inside(value.stateRoot, value.sourceRoot) || value.workerSlice !== 'pi-delegates.slice') throw new RemoteReviewError('INVALID_CONFIG');
   return { protocol: value.protocol, sourceRevision: value.sourceRevision, runtimeSha256: value.runtimeSha256, policySha256: value.policySha256,
@@ -24,7 +29,7 @@ export function contract(value) {
 }
 export function validateReviewRequest(value) {
   if (!keys(value, ['protocol', 'requestId', 'operation', 'expectedHost', 'contract', 'requestHash', 'payload'])
-    || value.protocol !== REMOTE_REVIEW_PROTOCOL || !isUUID(value.requestId) || !REVIEW_OPERATIONS.includes(value.operation)
+    || !supportedProtocol(value.protocol) || value.protocol !== value.contract?.protocol || !isUUID(value.requestId) || !REVIEW_OPERATIONS.includes(value.operation)
     || !validHost(value.expectedHost) || !hash(value.requestHash) || value.requestHash !== digest(JSON.stringify(value.payload))) throw new RemoteReviewError('INVALID_REQUEST');
   contract(value.contract);
   const p = value.payload, op = value.operation;
@@ -33,7 +38,8 @@ export function validateReviewRequest(value) {
     if (!p || !isUUID(p.task) || !sameHost(p.expectedHost, value.expectedHost)) throw new RemoteReviewError('INVALID_REQUEST');
     let good = false;
     if (op === 'prepare') good = keys(p, ['task', 'nonce', 'expectedHost', 'source', 'plan', 'owner']) && isUUID(p.nonce)
-      && keys(p.plan, ['environment', 'backend', 'model', 'thinking', 'brief', 'checks']) && p.plan.environment === 'source-review'
+      && keys(p.plan, ['environment', 'backend', 'model', 'thinking', 'brief', 'checks'])
+      && (p.plan.environment === 'source-review' || value.protocol === REMOTE_EXECUTION_PROTOCOL && p.plan.environment === 'implementation')
       && Array.isArray(p.plan.checks) && p.plan.checks.length === 0;
     if (op === 'admit') good = keys(p, ['task', 'attempt', 'nonce', 'expectedHost', 'expectedFingerprint']) && p.attempt === null && isUUID(p.nonce) && hash(p.expectedFingerprint);
     if (op === 'collect') good = keys(p, ['task', 'expectedHost', 'expectedNonce']) && isUUID(p.expectedNonce);
@@ -53,7 +59,7 @@ export function validateReviewRequest(value) {
 export function responseLimit(operation) { return operation === 'collect' ? REVIEW_LIMITS.response : REVIEW_LIMITS.control; }
 export function validateReviewResponse(value, request) {
   if (!keys(value, ['protocol', 'requestId', 'operation', 'host', 'contract', 'requestHash', 'ok', 'result']) || value.ok !== true
-    || value.protocol !== REMOTE_REVIEW_PROTOCOL || value.requestId !== request.requestId || value.operation !== request.operation
+    || value.protocol !== request.protocol || value.requestId !== request.requestId || value.operation !== request.operation
     || !sameHost(value.host, request.expectedHost) || JSON.stringify(value.contract) !== JSON.stringify(request.contract) || value.requestHash !== request.requestHash
     || !value.result || typeof value.result !== 'object' || Array.isArray(value.result)
     || Buffer.byteLength(JSON.stringify(value)) > responseLimit(request.operation)) throw new RemoteReviewError('INVALID_RESPONSE');

@@ -15,6 +15,10 @@ selection; it never creates a local worker as fallback. Discovery is not live
 model/auth/resource readiness. Enable only under separately reviewed remote v2
 preparation and explicitly approved bounded live verification.
 
+The separately approved [INITIAL no-check protocol-2 workflow](remote-initial-execution.md)
+adds writable implementation. It does not widen protocol 1 or upgrade its approved
+runtimes/tasks. This document describes the unchanged protocol-1 boundary.
+
 ## Intentionally small supported workflow
 
 - One INITIAL v2 **source-review** worker, with no edits, checks or profiles.

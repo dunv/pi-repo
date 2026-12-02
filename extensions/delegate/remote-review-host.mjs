@@ -1,4 +1,5 @@
-// Fixed operator-invoked source-review endpoint. Disabled unless its private
+// Fixed operator-invoked INITIAL endpoint (RO v1, explicit no-check v2).
+// Disabled unless its private
 // config explicitly approves exact runtime/policy/source pins. No shell dispatch.
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -15,14 +16,14 @@ import { admitPreparedTask, inspectAdmission } from './admission.mjs';
 import { readAdmissionLog } from './admission-log.mjs';
 import { exportRemoteResult } from './result-transfer.mjs';
 import { cleanupRemoteWorkspace, inspectRemoteCleanup } from './remote-cleanup.mjs';
-import { REMOTE_REVIEW_PROTOCOL, REVIEW_OPERATIONS, REVIEW_LIMITS, contract, absolute, RemoteReviewError,
+import { REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL, REVIEW_OPERATIONS, REVIEW_LIMITS, contract, absolute, RemoteReviewError,
   validateReviewRequest, validateReviewResponse, boundedReviewInput } from './remote-review-protocol.mjs';
 const fail = () => { throw new RemoteReviewError(); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export async function loadRemoteReviewContext(path) {
   if (!absolute(path)) fail(); const cfg = await privateJSON(path), before = digest(JSON.stringify(cfg));
-  if (!keys(cfg, ['protocol', 'enabled', 'runtime', 'pueue', 'contract', 'protectedSessionFiles']) || cfg.protocol !== REMOTE_REVIEW_PROTOCOL || cfg.enabled !== true
+  if (!keys(cfg, ['protocol', 'enabled', 'runtime', 'pueue', 'contract', 'protectedSessionFiles']) || ![REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL].includes(cfg.protocol) || cfg.protocol !== cfg.contract?.protocol || cfg.enabled !== true
     || !absolute(cfg.runtime) || !keys(cfg.pueue, ['binary', 'config', 'data', 'namespace', 'home', 'path'])
     || !Array.isArray(cfg.protectedSessionFiles) || cfg.protectedSessionFiles.length > 128 || cfg.protectedSessionFiles.some(p => !absolute(p))) fail();
   const expected = contract(cfg.contract), b = cfg.pueue;
@@ -41,6 +42,15 @@ async function approved(ctx) {
   if (ctx.configPath && digest(JSON.stringify(await privateJSON(ctx.configPath))) !== ctx.configHash) fail();
   const execution = environments(r)?.find(e => e.id === 'source-review');
   if (!execution || execution.policy.sha256 !== expected.policySha256) fail(); await validatePolicy(execution);
+  if (expected.protocol === REMOTE_EXECUTION_PROTOCOL) {
+    if (r.remoteExecutionProtocol !== 2 || !same(r.environmentPurposes, ['source-review', 'implementation'])
+      || Object.keys(r.profiles).length) fail();
+    const entries = environments(r);
+    for (const entry of entries) {
+      if (entry.policy.sha256 !== expected.policySha256) fail();
+      await validatePolicy(entry);
+    }
+  }
   return execution;
 }
 function modelRoutes(runtime, execution) {
@@ -52,9 +62,10 @@ function modelRoutes(runtime, execution) {
   });
   return [...pi, ...execution.routes.claude.map(model => ({ id: 'claude-code/' + model, backend: 'claude', model, thinking: ['low', 'medium', 'high', 'xhigh', 'max'] }))];
 }
-async function sourceReviewTask(ctx, id) {
+async function supportedTask(ctx, id) {
   const task = await loadWorkspace(ctx.runtime, id);
-  if (task.environment !== 'source-review' || task.execution?.interfaceVersion !== 2 || task.profile !== undefined || task.checks.length
+  const purposes = ctx.contract.protocol === REMOTE_EXECUTION_PROTOCOL ? ['source-review', 'implementation'] : ['source-review'];
+  if (!purposes.includes(task.environment) || task.execution?.interfaceVersion !== 2 || task.profile !== undefined || task.checks.length
     || task.attempt !== undefined || task.remotePreparation !== 1) fail();
   return task;
 }
@@ -66,26 +77,31 @@ export async function dispatchRemoteReviewRequest(input, ctx) {
   let result;
   switch (request.operation) {
     case 'describe': result = { operations: REVIEW_OPERATIONS, environment: execution.id, interfaceVersion: 2, capabilities: execution.capabilities,
-      isolation: execution.isolation, models: modelRoutes(ctx.runtime, execution), checks: false, revisions: false, readinessVerified: false }; break;
+      isolation: execution.isolation, models: modelRoutes(ctx.runtime, execution), checks: false, revisions: false, readinessVerified: false };
+      if (ctx.contract.protocol === REMOTE_EXECUTION_PROTOCOL) result = { operations: REVIEW_OPERATIONS, interfaceVersion: 2,
+        environments: environments(ctx.runtime).map(entry => ({ id: entry.id, capabilities: entry.capabilities, isolation: entry.isolation,
+          models: modelRoutes(ctx.runtime, entry), verificationProfiles: [] })), checks: false, revisions: false, readinessVerified: false };
+      break;
     case 'prepare':
       // Host route/effort validation remains independent of controller discovery.
       workerBackend(p.plan, ctx.runtime);
-      if (!modelRoutes(ctx.runtime, execution).some(m => m.backend === p.plan.backend && m.model === p.plan.model && m.thinking.includes(p.plan.thinking))) fail();
+      const selected = environments(ctx.runtime).find(e => e.id === p.plan.environment);
+      if (!selected || !modelRoutes(ctx.runtime, selected).some(m => m.backend === p.plan.backend && m.model === p.plan.model && m.thinking.includes(p.plan.thinking))) fail();
       result = await prepareRemoteSource(ctx.runtimePath, p, { namespace: backend.config.namespace }); break;
-    case 'admit': await sourceReviewTask(ctx, p.task); result = await admitPreparedTask(ctx.runtimePath, p, { backend }); break;
+    case 'admit': await supportedTask(ctx, p.task); result = await admitPreparedTask(ctx.runtimePath, p, { backend }); break;
     case 'preparation-status': result = await inspectPreparation(ctx.runtimePath, p); break;
     case 'status': result = await inspectAdmission(ctx.runtimePath, p, { backend }); break;
     case 'log': result = await readAdmissionLog(ctx.runtimePath, p, { backend }); break;
-    case 'collect': await sourceReviewTask(ctx, p.task); result = await exportRemoteResult(ctx.runtimePath, p, { observe }); break;
+    case 'collect': await supportedTask(ctx, p.task); result = await exportRemoteResult(ctx.runtimePath, p, { observe }); break;
     case 'inspect-cleanup': result = await inspectRemoteCleanup(ctx.runtimePath, p, { observe }); break;
     case 'remote-cleanup':
       // No endpoint reconciliation/closing-subset replay after manifest loss.
-      await sourceReviewTask(ctx, p.task);
+      await supportedTask(ctx, p.task);
       result = await cleanupRemoteWorkspace(ctx.runtimePath, p, { observe, sessionFiles: ctx.sessionFiles }); break;
     default: throw new RemoteReviewError('INVALID_REQUEST');
   }
   await approved(ctx);
-  return validateReviewResponse({ protocol: REMOTE_REVIEW_PROTOCOL, requestId: request.requestId, operation: request.operation, host,
+  return validateReviewResponse({ protocol: request.protocol, requestId: request.requestId, operation: request.operation, host,
     contract: ctx.contract, requestHash: request.requestHash, ok: true, result }, request);
 }
 export async function handleRemoteReviewInput(text, getContext) {

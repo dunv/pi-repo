@@ -66,6 +66,25 @@ def fixture():
             os.chdir(previous)
 
 
+def approve_no_check(runtime_path, runtime, task, directory, environment='implementation'):
+    """Synthetic independent policy/runtime opt-in; never production approval."""
+    entry = runtime['environments']['source-review']
+    policy_path = pathlib.Path(entry['policy']['path'])
+    policy = json.loads(policy_path.read_text())
+    policy['operator'] = 'nixos-remote-no-check-v2'
+    write(policy_path, policy)
+    entry['policy']['sha256'] = hashlib.sha256(policy_path.read_bytes()).hexdigest()
+    implementation = json.loads(json.dumps(entry))
+    implementation['capabilities']['source'] = 'writable-worktree'
+    runtime['environments']['implementation'] = implementation
+    runtime['environmentPurposes'] = ['source-review', 'implementation']
+    runtime['remoteExecutionProtocol'] = 2
+    write(runtime_path, runtime)
+    task['environment'] = environment
+    task['execution'] = {'interfaceVersion': 2, 'id': environment, **runtime['environments'][environment]}
+    write(directory / 'task.json', task)
+
+
 class OperatorTests(unittest.TestCase):
     def test_context_is_exact_and_no_checked_approval_is_invented(self):
         with fixture() as (root, directory, runtime_path, runtime, task, settings, argv):
@@ -85,6 +104,8 @@ class OperatorTests(unittest.TestCase):
     def test_changed_policy_or_runtime_purpose_refuses(self):
         with fixture() as (root, directory, runtime_path, runtime, task, settings, argv):
             write(runtime_path, {**runtime, 'environmentPurposes': ['source-review', 'implementation']})
+            with self.assertRaises(RuntimeError): operator.context(argv)
+            write(runtime_path, {**runtime, 'remoteExecutionProtocol': 3})
             with self.assertRaises(RuntimeError): operator.context(argv)
             write(runtime_path, runtime)
             write(root / 'policy.json', {})
@@ -110,6 +131,31 @@ class OperatorTests(unittest.TestCase):
                 self.assertEqual(json.loads((directory / 'sandbox/home/.pi/agent/settings.json').read_text()), {'retry': {'enabled': False}})
                 with self.assertRaises(FileExistsError): operator.main(argv)
                 self.assertEqual(run.call_count, 1)
+
+    def test_writable_source_requires_new_runtime_policy_and_exact_frozen_purpose(self):
+        for environment in ['source-review', 'implementation']:
+            with fixture() as (root, directory, runtime_path, runtime, task, settings, argv):
+                approve_no_check(runtime_path, runtime, task, directory, environment)
+                self.assertEqual(operator.context(argv)[2]['environment'], environment)
+                def private_git(_settings, _task, stage):
+                    p = stage / 'git-pointer'; p.write_text('fixture'); return p
+                with mock.patch.object(operator, 'private_git', side_effect=private_git), mock.patch.object(operator.subprocess, 'run') as run:
+                    run.return_value.returncode = 0
+                    self.assertEqual(operator.main(argv), 0)
+                    bubble = run.call_args.args[0]
+                    mode = '--bind' if environment == 'implementation' else '--ro-bind'
+                    self.assertIn([mode, task['worktree'], task['worktree']], [bubble[i:i+3] for i in range(len(bubble))])
+                    for name in operator.CONTROLS:
+                        path = str(directory / name)
+                        self.assertIn(['--ro-bind', path, path], [bubble[i:i+3] for i in range(len(bubble))])
+                # A new runtime flag cannot reinterpret an old policy approval.
+                policy_path = root / 'policy.json'; policy = json.loads(policy_path.read_text())
+                policy['operator'] = 'nixos-remote-source-review-v1'; write(policy_path, policy)
+                entry = runtime['environments'][environment]
+                entry['policy']['sha256'] = hashlib.sha256(policy_path.read_bytes()).hexdigest()
+                task['execution'] = {'interfaceVersion': 2, 'id': environment, **entry}
+                write(runtime_path, runtime); write(directory / 'task.json', task)
+                with self.assertRaises(RuntimeError): operator.context(argv)
 
     def test_nonlocal_metadata_and_other_effort_refuse_without_exec(self):
         for mutation in ['url', 'effort', 'headers']:
@@ -166,9 +212,13 @@ class NamespaceTests(unittest.TestCase):
     """Explicitly opted-in local kernel probe, immutable synthetic Pi executable.
     No daemon, model, authentication, network request or live task is invoked.
     """
+    environment = 'source-review'
+
     def test_real_namespace_with_public_store_fixtures(self):
         self.assertEqual(os.environ.get('PI_TEST_REMOTE_REVIEW_NAMESPACE'), '1', 'Explicit namespace-test opt-in required')
         with fixture() as (root, directory, runtime_path, runtime, task, settings, argv):
+            if self.environment == 'implementation':
+                approve_no_check(runtime_path, runtime, task, directory)
             bwrap = shutil.which('bwrap'); self.assertTrue(bwrap, 'Bubblewrap must already be installed; no bootstrap')
             node = shutil.which('node'); self.assertTrue(node, 'Put the already installed Node runtime on PATH; no bootstrap')
             def store_file(name, data, executable=False):
@@ -192,7 +242,9 @@ checks={}
 try:
  pathlib.Path('source.txt').write_text('FORBIDDEN')
  checks['sourceReadOnly']=False
+ pathlib.Path('source.txt').write_text('namespace fixture source\\n')
 except OSError: checks['sourceReadOnly']=True
+checks['sourceCapabilityMatches']=checks.pop('sourceReadOnly') == ''' + repr(self.environment == 'source-review') + '''
 for name in ''' + repr(operator.CONTROLS) + ''':
  try:
   (directory/name).write_text('FORBIDDEN')
@@ -217,13 +269,16 @@ sys.exit(0 if all(checks.values()) else 1)
                             sourceRoot=str(pathlib.Path(sys.executable).resolve().parent.parent),
                             localPiModels=store_file('fixture-no-auth-models.json', (root / 'models.json').read_text()),
                             caFile=store_file('fixture-no-certificates.pem', ''))
-            policy_text=json.dumps({'version':1,'operator':'nixos-remote-source-review-v1','settings':settings})
+            policy_text=json.dumps({'version':1,'operator':'nixos-remote-no-check-v2' if self.environment == 'implementation' else 'nixos-remote-source-review-v1','settings':settings})
             policy=store_file('fixture-review-policy.json', policy_text)
             entry=runtime['environments']['source-review']
             entry['launcher']=settings['entrypoint']; entry['policy']={'path':policy,'sha256':hashlib.sha256(policy_text.encode()).hexdigest()}
+            if self.environment == 'implementation':
+                runtime['environments']['implementation']['launcher'] = settings['entrypoint']
+                runtime['environments']['implementation']['policy'] = entry['policy']
             runtime.update({k:settings[k] for k in ('node','git','pi')})
             immutable_runtime=store_file('fixture-review-runtime.json', json.dumps(runtime))
-            task['execution']={'interfaceVersion':2,'id':'source-review',**entry}; write(directory/'task.json',task)
+            task['execution']={'interfaceVersion':2,'id':self.environment,**runtime['environments'][self.environment]}; write(directory/'task.json',task)
             args=[str(probe)]
             write(directory/'worker-launch.json', {'task':ID,'attempt':'-','backend':'pi','model':task['model'],'thinking':'medium','command':command,'args':args})
             source=pathlib.Path(SPEC.origin)
@@ -232,6 +287,10 @@ sys.exit(0 if all(checks.values()) else 1)
             self.assertEqual(result.returncode,0,result.stderr)
             checks=json.loads(probe.read_text()); self.assertTrue(all(checks.values()),checks)
             self.assertEqual((worktree/'source.txt').read_text(),'namespace fixture source\n')
+
+
+class NamespaceWritableTests(NamespaceTests):
+    environment = 'implementation'
 
 
 if __name__ == '__main__':

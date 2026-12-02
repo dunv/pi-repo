@@ -7,12 +7,21 @@ import { setupController } from './controller-fixture.mjs';
 import { remoteReviewConfiguration } from '../remote-review.mjs';
 import { digest } from '../core.mjs';
 
-export const reviewFixture = fn => resultFixture(async remote => {
+export const reviewFixture = (fn, { protocol = 1, configureRuntime = () => {} } = {}) => resultFixture(async remote => {
+  if (protocol === 2) {
+    remote.runtime.remoteExecutionProtocol = 2;
+    remote.runtime.environmentPurposes = ['source-review', 'implementation'];
+    remote.runtime.environments = Object.fromEntries(remote.runtime.environmentPurposes.map(id => [id, remote.runtime.environments[id]]));
+    remote.runtime.profiles = {};
+    await writeFile(remote.runtimePath, JSON.stringify(remote.runtime));
+  }
+  configureRuntime(remote.runtime);
+  await writeFile(remote.runtimePath, JSON.stringify(remote.runtime));
   const local = await setupController({ ...remote, repo: remote.repo, runtime: { ...remote.options.runtime, home: remote.dir, path: process.env.PATH } });
   const expectedHost = remote.task.executionHost, ssh = join(remote.dir, 'fake-review-ssh.mjs'), records = join(remote.dir, 'wire.jsonl');
   const rowsPath = join(remote.dir, 'review-queue.json'), modePath = join(remote.dir, 'wire-mode');
   await writeFile(rowsPath, '[]', { mode: 0o600 }); await writeFile(modePath, '', { mode: 0o600 });
-  const contract = { protocol: 1, sourceRevision: 'a'.repeat(40), runtimeSha256: digest(await readFile(remote.runtimePath)),
+  const contract = { protocol, sourceRevision: 'a'.repeat(40), runtimeSha256: digest(await readFile(remote.runtimePath)),
     policySha256: remote.runtime.environments['source-review'].policy.sha256, sourceRoot: remote.runtime.remoteSourceRoot,
     stateRoot: remote.runtime.state, workerSlice: remote.runtime.workerSlice };
   const hostModule = new URL('../remote-review-host.mjs', import.meta.url).href;
@@ -35,6 +44,10 @@ if(mode==='wrong-contract')reply.contract.policySha256='0'.repeat(64);
 if(mode==='wrong-request')reply.requestId='bad';
 if(mode==='wrong-request-hash')reply.requestHash='0'.repeat(64);
 if(mode==='wrong-protocol')reply.protocol=3;
+if(mode==='bad-ro-capability')reply.result.environments[0].capabilities.source='writable-worktree';
+if(mode==='bad-checked-capability')reply.result.environments[1].capabilities.checks=true;
+if(mode==='bad-purpose')reply.result.environments[1].id='implementation-checked';
+if(mode==='bad-profiles')reply.result.environments[1].verificationProfiles=['injected'];
 if(mode==='invalid-json'){console.log('PRIVATE_INVALID_RESPONSE');process.exit(0);}
 if(mode==='oversize'){await new Promise(resolve=>process.stdout.write('PRIVATE'.repeat(180000),resolve));process.exit(0);}
 console.log(JSON.stringify(reply));

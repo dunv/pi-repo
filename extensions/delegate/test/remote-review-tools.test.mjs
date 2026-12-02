@@ -57,6 +57,28 @@ test('real delegate tools complete a Taskboard-named main session remote lifecyc
   } finally { h.close(); }
 }));
 
+test('native tools discover and complete explicitly approved protocol 2 writable INITIAL execution', () => reviewFixture(async f => {
+  f.owner.session = 'tb-writable-smoke-explain';
+  const h = await host(f);
+  try {
+    const executionHost = f.input.executionHost;
+    const discovery = await h.invoke('delegate_environments', { executionHost });
+    assert.deepEqual(discovery.environments.map(e => e.id), ['source-review', 'implementation']);
+    assert.equal(discovery.environments[1].capabilities.source, 'writable-worktree');
+    assert.equal(discovery.checks, false); assert.equal(discovery.revisions, false);
+    const task = await h.invoke('delegate_task', { ...f.input, environment: 'implementation' });
+    assert.equal(task.environment, 'implementation');
+    const manifest = JSON.parse(await readFile(join(f.runtime.state, task.task.slice('remote-review:'.length), 'task.json')));
+    await writeFile(join(manifest.worktree, 'new.bin'), Buffer.from([255, 0, 42]));
+    await f.finish(task.task);
+    const review = await h.invoke('delegate_review', { task: task.task });
+    assert.deepEqual(await readFile(join(review.current, 'new.bin')), Buffer.from([255, 0, 42]));
+    await assert.rejects(h.invoke('delegate_revise', { task: task.task, brief: 'Still unsupported.' }), /no local fallback/);
+    const cleanup = await h.invoke('delegate_cleanup', { task: task.task, disposition: 'discarded', summary: 'Reviewed synthetic writable result.' });
+    assert.equal(cleanup.remoteCleanupDispatch, 'ACKNOWLEDGED'); assert.equal(cleanup.localCleanup, 'ACKNOWLEDGED');
+  } finally { h.close(); }
+}, { protocol: 2 }));
+
 test('remote tool selection without approval/configuration refuses before source export and never falls back to local jobs', () => reviewFixture(async f => {
   const h = await host(f);
   try {

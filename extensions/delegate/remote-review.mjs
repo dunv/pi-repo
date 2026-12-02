@@ -1,4 +1,5 @@
-// Usable source-review controller workflow. No local worktree, local Pueue proxy,
+// INITIAL remote controller workflow (RO v1, explicit no-check v2).
+// No local worktree, local Pueue proxy,
 // model fallback, polling, automatic recovery, integration or configuration setup.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -39,7 +40,11 @@ function configuration(options) {
 }
 export async function describeRemoteReview(options) {
   const cfg = configuration(options), reply = await requestRemoteReview(cfg.transport, cfg.executionContract, 'describe', {});
-  return { executionHost: cfg.transport.expectedHost, ...reply.result, remoteExecution: 'source-review-only' };
+  const environments = reply.result.environments ?? [{ id: 'source-review', capabilities: reply.result.capabilities,
+    isolation: reply.result.isolation, models: reply.result.models, verificationProfiles: [] }];
+  const models = [...new Map(environments.flatMap(e => e.models).map(m => [m.id, m])).values()];
+  return { executionHost: cfg.transport.expectedHost, ...reply.result, environments, models,
+    remoteExecution: cfg.executionContract.protocol === 1 ? 'source-review-only' : 'initial-no-check' };
 }
 async function openTask(handle, options, inspectOnly = false) {
   const cfg = configuration(options), task = taskId(handle), expectedHost = cfg.transport.expectedHost;
@@ -55,7 +60,7 @@ async function status(state) {
 export async function submitRemoteReview(input, owner, options, { guard = () => {}, onIntent = _entry => {} } = {}) {
   input = structuredClone(input); owner = structuredClone(owner);
   const cfg = configuration(options);
-  if (input.executionHost !== cfg.transport.expectedHost.id || input.environment !== 'source-review' || input.profile !== undefined || input.checks?.length !== 0
+  if (input.executionHost !== cfg.transport.expectedHost.id || !['source-review', 'implementation'].includes(input.environment) || input.profile !== undefined || input.checks?.length !== 0
     || typeof input.brief !== 'string' || !input.brief.trim() || input.brief.length > 32000) throw new RemoteReviewError('INVALID_REQUEST');
   // Pi permits named session IDs (including Taskboard's tb-...-explain), not
   // just UUIDs. Reject malformed descriptive metadata before even a handshake
@@ -64,13 +69,13 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
   const remoteOwner = { session: owner?.session, ...(owner?.name ? { name: owner.name.slice(0, 80) } : {}) };
   if (!validRemoteOwner(remoteOwner)) throw new RemoteReviewError('INVALID_OWNER_BEFORE_SUBMISSION');
   // Handshake before source export/disclosure. No model/auth probe or bootstrap.
-  const description = await describeRemoteReview(cfg), selected = description.models.find(m => m.id === input.model);
+  const description = await describeRemoteReview(cfg), selected = description.environments.find(e => e.id === input.environment)?.models.find(m => m.id === input.model);
   if (!selected || input.backend !== undefined && input.backend !== selected.backend || !selected.thinking.includes(input.thinking)) throw new RemoteReviewError('UNSUPPORTED_ROUTE');
   const task = randomUUID(), handle = remoteReviewHandle(task), expectedHost = cfg.transport.expectedHost;
   let dispatchAttempted = false;
   try {
     const intent = await createControllerIntent({ task, preparationNonce: randomUUID(), admissionNonce: randomUUID(), expectedHost,
-      plan: { environment: 'source-review', backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief, checks: [] },
+      plan: { environment: input.environment, backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief, checks: [] },
       owner: remoteOwner }, { ...cfg, repo: input.repo, guard });
     const query = { task, expectedHost, expectedFingerprint: intent.fingerprint };
     await onIntent({ task: handle, executionHost: expectedHost, fingerprint: intent.fingerprint, nonce: intent.admissionNonce });
@@ -79,7 +84,7 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
     await dispatchControllerPreparation(query, { ...cfg, guard });
     guard(); await dispatchControllerAdmission(query, { ...cfg, guard });
     const current = await status(await openTask(handle, cfg)); guard();
-    return { task: handle, executionHost: expectedHost, nonce: intent.admissionNonce, status: current, environment: 'source-review',
+    return { task: handle, executionHost: expectedHost, nonce: intent.admissionNonce, status: current, environment: input.environment,
       backend: selected.backend, model: selected.model, thinking: input.thinking, controllerFingerprint: intent.fingerprint,
       reviewRequired: true, accepted: false, fallback: false };
   } catch {

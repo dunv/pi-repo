@@ -16,7 +16,7 @@ import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace,
 
 const response = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: undefined });
 const backendSchema = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude")], { description: "Normally omit; exact catalogue IDs select the harness. Anthropic uses Claude Code; local/OpenAI use Pi. No fallback." }));
-const executionHostSchema = Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Approved remote host ID; source-review only. Omit for local. No fallback." }));
+const executionHostSchema = Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Approved remote host ID; use only environments advertised by that host. Omit for local. No fallback." }));
 const thinkingSchema = Type.Union([Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")]);
 function owner(ctx: ExtensionContext) {
   const file = ctx.sessionManager.getSessionFile();
@@ -32,7 +32,7 @@ function renderSubmission(result: { content: Array<{ type: string; text?: string
   if (partial) return new Text("Preparing / submitting subagent…", 0, 0);
   try {
     const data = JSON.parse(raw);
-    if (isRemoteReview(data.task)) return new Text(`Remote source-review · ${literal(data.status?.phase ?? "UNVERIFIED")}\nTask: ${literal(data.task)}\nHost: ${literal(data.executionHost?.id)}\nReview and acceptance remain separate`, 0, 0);
+    if (isRemoteReview(data.task)) return new Text(`Remote delegate · ${literal(data.status?.phase ?? "UNVERIFIED")}\nTask: ${literal(data.task)}\nHost: ${literal(data.executionHost?.id)}\nReview and acceptance remain separate`, 0, 0);
     if (!data.nonce) return new Text(raw, 0, 0);
     return new Text(theme.fg("accent", `${data.phase === "QUEUED" ? "Queued" : data.phase ?? "State unknown"} · Pueue #${data.id ?? "?"}`) +
       (expanded ? `\nTask: ${data.task}\nPueue nonce: ${data.nonce}\nWorktree: ${data.worktree}\nArtifacts: ${data.artifacts}` : ""), 0, 0);
@@ -128,9 +128,9 @@ export default function (pi: ExtensionAPI) {
       const config = await runtimeFrom(process.env.PI_DELEGATE_RUNTIME);
       if (input.executionHost !== undefined) {
         const remote = await describeRemoteReview(await remoteConfig(config, input.executionHost));
-        return response({ interfaceVersion: 2, executionHost: remote.executionHost, environments: [{ id: "source-review", interfaceVersion: 2,
-          capabilities: remote.capabilities, isolation: remote.isolation, verificationProfiles: [], launcher: null, path: null,
-          routes: { pi: remote.models.filter((m: any) => m.backend === "pi").map((m: any) => m.model), claude: remote.models.filter((m: any) => m.backend === "claude").map((m: any) => m.model) } }],
+        return response({ interfaceVersion: 2, executionHost: remote.executionHost, environments: remote.environments.map((entry: any) => ({ id: entry.id, interfaceVersion: 2,
+          capabilities: entry.capabilities, isolation: entry.isolation, verificationProfiles: entry.verificationProfiles, launcher: null, path: null,
+          routes: { pi: entry.models.filter((m: any) => m.backend === "pi").map((m: any) => m.model), claude: entry.models.filter((m: any) => m.backend === "claude").map((m: any) => m.model) } })),
           readinessVerified: false, checks: false, revisions: false });
       }
       const entries = environments(config);
@@ -140,7 +140,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_task", label: "Delegate isolated task", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["pueue_submit"],
-    description: "Run explicitly authorized work in a disposable sibling worktree. Snapshots current source without changing the parent index/branch. Supply exact model/thinking, a self-contained brief and explicit environment from delegate_environments. Only implementation-checked accepts a configured verification profile and checks; other environments require no profile and empty checks. No implicit SDK setup, retries, integration or publication. Workers cannot shell/commit/publish/delegate. V1 is not an OS sandbox; opt-in v2 requires approved preparation and auth routes. Main agent must review and apply/discard the result, retain needed data in its session, then call delegate_cleanup. No archive is made. Do not put operational journals/plans or irreplaceable data in disposable scratch. executionHost selects an explicitly approved remote source-review host.",
+    description: "Run explicitly authorized work in a disposable sibling worktree. Snapshots current source without changing the parent index/branch. Supply exact model/thinking, a self-contained brief and explicit environment from delegate_environments. Only implementation-checked accepts a configured verification profile and checks; other environments require no profile and empty checks. No implicit SDK setup, retries, integration or publication. Workers cannot shell/commit/publish/delegate. V1 is not an OS sandbox; opt-in v2 requires approved preparation and auth routes. Main agent must review and apply/discard the result, retain needed data in its session, then call delegate_cleanup. No archive is made. Do not put operational journals/plans or irreplaceable data in disposable scratch. executionHost selects an explicitly approved remote host; only its advertised environments are supported.",
     parameters: Type.Object({ executionHost: executionHostSchema, repo: Type.String(), brief: Type.String({ minLength: 1, maxLength: 32000 }), backend: backendSchema, model: Type.String(), thinking: thinkingSchema,
       environment: Type.Union([Type.Literal("source-review"), Type.Literal("implementation"), Type.Literal("implementation-checked")]),
       profile: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,64}$" })), checks: Type.Array(Type.Object({ kind: Type.Union([Type.Literal("test"), Type.Literal("build")]),
@@ -191,7 +191,7 @@ export default function (pi: ExtensionAPI) {
       if (isPartial) return new Text("Collecting subagent changes and report…", 0, 0);
       try {
         const data = JSON.parse(raw);
-        if (isRemoteReview(data.task)) return new Text([`Remote source-review · ${literal(data.task)}`,
+        if (isRemoteReview(data.task)) return new Text([`Remote delegate · ${literal(data.task)}`,
           data.collected ? `Retained result · mirror ${literal(data.mirrorState)} · review verdict is separate` : "Read-only remote evidence · no acceptance or replay authority",
           `State: ${literal(data.status?.phase ?? data.remoteQuery ?? "UNVERIFIED")}${data.statusIsHistorical ? " (historical result)" : ""}`,
           ...(data.mirrorState === "HANDOFF_RECORDED" ? [`Review files (historical handoff): ${literal(data.mirror)}`] : []), ...(expanded ? [literal(raw)] : [])].join("\n"), 0, 0);
@@ -238,7 +238,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "delegate_cleanup", label: "Remove disposable workspace", exposure: "model-only", executionMode: "sequential",
     ...toolPresentation("Subagent · workspace cleanup", (data, expanded) => isRemoteReview(data.task) ? ({
-      heading: data.remoteCleanupDispatch === "ACKNOWLEDGED" ? "Remote source-review · cleanup acknowledged" : "Remote source-review · inspection only",
+      heading: data.remoteCleanupDispatch === "ACKNOWLEDGED" ? "Remote delegate · cleanup acknowledged" : "Remote delegate · inspection only",
       lines: [`Task: ${literal(data.task)}`, "Remote and local removal have separate guards · controller evidence retained · no archive",
         ...(expanded ? [literal(JSON.stringify(data))] : [])],
     }) : ({

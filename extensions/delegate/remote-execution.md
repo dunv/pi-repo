@@ -1,5 +1,11 @@
 # Remote delegate execution: staged design
 
+The next source slice adds [INITIAL no-check writable execution](remote-initial-execution.md)
+behind a distinct payload protocol 2 and explicit runtime/policy approval. The
+protocol-1 source-review boundary below is unchanged; revisions/chaining and
+check-bearing transport remain unsupported. [Paperclip design notes](paperclip-design-notes.md)
+record relevant concepts without adopting its orchestration stack or retry policy.
+
 Status: **INITIAL source-review now has complete opt-in source/tool/SSH wiring,
 not deployed or live-verified remote execution**. The [source-review vertical
 workflow](remote-source-review.md) connects discovery/preparation/admission/status/

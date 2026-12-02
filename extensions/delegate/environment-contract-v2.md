@@ -44,15 +44,20 @@ implementation-specific settings; pi-repo never evaluates policy code.
 
 A separately prepared v2 operator may explicitly set
 `environmentPurposes: ["source-review"]` and supply ONLY `environments.source-review`.
-This is the sole supported narrowing; v1, unknown/duplicate purposes and other
-subsets refuse. Without this field, the original exact three-environment contract
+A separately approved no-check operator may instead explicitly set
+`environmentPurposes: ["source-review", "implementation"]` and supply exactly
+those two entries, with `profiles: {}`. This does not grant writes to source-review.
+V1, unknown/duplicate/reordered purposes and other subsets refuse. Without this field, the original exact three-environment contract
 is unchanged. Missing environments cannot be requested, inferred or silently added.
 The selected descriptor still freezes the same v2 policy/routes/launcher/capabilities;
 remote preparation/admission additionally bind the exact immutable runtime bytes.
 
 This permits a no-check source-review runtime with `profiles: {}` rather than a
 fabricated checked approval. It does NOT relax any rule for an advertised checked
-environment or approve edits, revisions, checks, auth or deployment. The dedicated
+environment or approve edits, revisions, checks, auth or deployment merely through
+purpose metadata. [INITIAL remote writable execution](remote-initial-execution.md)
+requires its own payload protocol 2, runtime opt-in and independently approved
+operator policy; protocol-1 source-review approvals remain read-only. The dedicated
 [narrow remote operator](remote-source-review.md) is INITIAL Pi/no-auth only; the
 existing workstation v2 operator still declares all three purposes and requires
 its real prepared checks. New runtime/source/policy pins need separate approval.

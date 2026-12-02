@@ -216,7 +216,13 @@ to the tools through a separate authenticated fixed-command SSH payload protocol
 It requires explicit private controller/host approvals and independently prepared
 remote v2 runtime/auth; none is installed or live-verified by these changes.
 Omitting executionHost preserves local behavior; remote failures never fall back.
-Checks, edits, remote revisions and reconciliation are not exposed by that path.
+Checks, edits, remote revisions and reconciliation are not exposed by that protocol-1 path.
+A separately approved [payload protocol 2](remote-initial-execution.md) adds INITIAL
+writable no-check implementation using the same lifecycle tools. Existing
+source-review approvals remain read-only; protocol 2 needs its own runtime/policy
+and compatible deployment/live verification. Revisions/chaining and checks are
+still unsupported. [Paperclip design notes](paperclip-design-notes.md) describe
+relevant identity/evidence/observability concepts, not a runtime dependency.
 A separate source-only
 [read-only host protocol pilot](host-protocol.md) version 3 implements
 describe/status/log, initial/revision admission inspection and explicit receipt-bound
