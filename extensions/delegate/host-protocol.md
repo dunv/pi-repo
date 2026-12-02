@@ -1,5 +1,10 @@
 # Read-only delegate host protocol pilot
 
+The separate [INITIAL source-review vertical adapter](remote-source-review.md)
+now has its own payload protocol/endpoint/client and opt-in tool wiring. It does
+not change this protocol's six read-only operations or limits, install an endpoint
+or permit fallback between the two protocols.
+
 Status: **source implementation and model-free fixtures only**. No endpoint is
 installed/enabled on gmkEvoX2, no new tools are registered, and remote workers still
 cannot be submitted. This is not the source/result transfer or durable-admission

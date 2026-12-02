@@ -1,7 +1,13 @@
 # Controller remote cleanup dispatch (internal)
 
-**Source-only callbacks; no authenticated payload transport, installed endpoint,
-model-facing tool, runtime approval or live remote execution.** INITIAL and FIRST
+The separate [INITIAL source-review vertical adapter](remote-source-review.md)
+now supplies an authenticated fixed-command SSH callback and opt-in tool workflow
+for the INITIAL operation. It retains this one-shot contract, does not expose
+FIRST cleanup or remote subset continuation, and installs no endpoint/runtime
+approval. The APIs below remain transport-independent.
+
+**Transport-independent callbacks; no endpoint/runtime approval or live remote
+execution is installed by these APIs.** INITIAL and FIRST
 cleanup have separate controller APIs and permanent send fences. They call the
 host's separately guarded [initial](remote-cleanup.md) or
 [first-revision](remote-revision-cleanup.md) API, never the controller's
@@ -127,6 +133,18 @@ reviewed explicit transaction/evidence contract and current host guards, not a
 second initial dispatch, a new UUID, deleted fence or reused response. Protocol 3
 still has only its six existing read-only operations; it carries no cleanup or
 payload request.
+
+## Historical INITIAL cleanup accessor
+
+`readControllerInitialRemoteCleanup` requires independently supplied original and
+INITIAL result hashes, the complete retained source/admission/result/review/cleanup
+chain and unchanged root/origin identity. It returns the actual retained successful
+remote response with dispatch=ACKNOWLEDGED, remoteState=UNVERIFIED and accepted=false.
+It neither contacts the host nor fabricates completion from an absent path, repairs
+markers or reissues cleanup. The separate INITIAL source-review adapter uses it
+ONLY when remote cleanup is already acknowledged, so a later identical explicit
+request can finish independently guarded LOCAL cleanup without another remote
+send. Disposition/summary must match the retained remote transaction exactly.
 
 ## Verification and next boundary
 

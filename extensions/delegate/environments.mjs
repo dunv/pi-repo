@@ -15,10 +15,16 @@ function keys(value, expected) {
     && Object.keys(value).sort().join(',') === [...expected].sort().join(',');
 }
 export function environments(runtime) {
-  if (runtime.environmentProtocol === undefined && runtime.environments === undefined) return null;
+  if (runtime.environmentProtocol === undefined && runtime.environments === undefined && runtime.environmentPurposes === undefined) return null;
   const version = runtime.environmentProtocol;
-  if (![1, 2].includes(version) || !keys(runtime.environments, Object.keys(shapes))) throw new Error('Environment contract requires a supported version and all three named environments');
-  return Object.entries(shapes).map(([id, required]) => {
+  // Explicit capability NARROWING only: no dummy checked profile/approval for a
+  // source-review-only v2 operator. Existing v1/v2 runtimes still require all 3.
+  const narrowed = runtime.environmentPurposes !== undefined;
+  if (narrowed && (version !== 2 || JSON.stringify(runtime.environmentPurposes) !== '["source-review"]')) throw new Error('Only explicit v2 source-review purpose narrowing is supported');
+  const names = narrowed ? ['source-review'] : Object.keys(shapes);
+  if (![1, 2].includes(version) || !keys(runtime.environments, names)) throw new Error('Environment contract requires a supported version and its exact named environments');
+  return names.map(id => {
+    const required = shapes[id];
     const value = runtime.environments[id];
     const fields = ['capabilities', 'verificationProfiles', 'isolation', 'launcher', 'path', ...(version === 2 ? ['checkLauncher', 'policy', 'routes'] : [])];
     if (!keys(value, fields) || !keys(value.capabilities, ['source', 'checks'])

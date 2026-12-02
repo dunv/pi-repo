@@ -209,13 +209,22 @@ Keep related work on its original host/workspace to reuse source and caches.
 Unavailable hosts block work; they never authorize local fallback or replay.
 Results collected for local review are not a workspace migration.
 
-**Remote execution is not available through tools.** A source-only
+**Remote execution is not configured by default.** The opt-in
+[source-review vertical workflow](remote-source-review.md) now connects INITIAL
+source-review discovery/submission/status/logs/collection/review/two-sided cleanup
+to the tools through a separate authenticated fixed-command SSH payload protocol.
+It requires explicit private controller/host approvals and independently prepared
+remote v2 runtime/auth; none is installed or live-verified by these changes.
+Omitting executionHost preserves local behavior; remote failures never fall back.
+Checks, edits, remote revisions and reconciliation are not exposed by that path.
+A separate source-only
 [read-only host protocol pilot](host-protocol.md) version 3 implements
 describe/status/log, initial/revision admission inspection and explicit receipt-bound
 `admission-log` through a fixed SSH client, without installing an endpoint or
 enabling submission. Versions 1/2 refuse; client/runner/operator metadata need a
-deliberately compatible publication/pin update, never automatic fallback. All current tools still operate
-locally. A separate [internal one-shot admission pilot](admission.md) adds fsynced
+deliberately compatible publication/pin update, never automatic fallback. This
+read-only protocol is not silently widened for the separate source-review payload
+endpoint. A separate [internal one-shot admission pilot](admission.md) adds fsynced
 claims, shared two-slot grouping and runtime/plan seals for existing v2 workspaces,
 but no SSH submit/recovery mutation or live opt-in. Its inspector
 reports durable milestones independently from current queue phase; incomplete
@@ -242,8 +251,9 @@ bindings and revision-relative inert local mirrors/cleanup. Separate internal
 [first-revision remote cleanup](remote-revision-cleanup.md) now validates both
 attempts' complete proof, permanent claims/fences and current scopes through
 explicit sealed subset removal. Subsequent chaining, complete mutation/source/
-result/cleanup transport and approved remote operator views remain unsupported. No SSH upload/collect/cleanup, model host choice,
-revision execution tool or check-bearing lifecycle is exposed.
+result/cleanup transport for FIRST revisions and approved remote operator views
+remain unsupported. Only the separate INITIAL source-review path has tool/payload
+wiring; no remote revision execution tool or check-bearing lifecycle is exposed.
 An internal [local controller intent pilot](controller-intent.md) now persists
 exact original source/origin, separate host/endpoint bindings and preallocated
 nonces OUTSIDE disposable roots, with separately fenced preparation and
@@ -265,8 +275,10 @@ with explicit same-intent subset completion, without permanent local disposal
 claims or remote authority. Separate [controller REMOTE cleanup dispatch](controller-remote-cleanup.md)
 now retains independently bound INITIAL/FIRST one-shot send/reply records; lost
 replies never authorize resend, and controller-side remote subset continuation
-is not exposed. Authenticated payload/cleanup transport, tool integration, remote
-runtime approval and live gates remain.
+is not exposed. The separate INITIAL source-review vertical adapter supplies
+fixed-command authenticated payload/cleanup transport and tool integration.
+Remote runtime approval, compatible deployment and live gates remain; broader
+implementation/check/revision workflows are not enabled.
 Unsupported control paths (including `.agents`) refuse rather than being omitted.
 See [the remote execution design](remote-execution.md) for remaining gates; an SSH
 environment launcher alone cannot implement them safely.

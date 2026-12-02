@@ -1,7 +1,13 @@
 # Remote delegate execution: staged design
 
-Status: **host-affinity foundation plus a source-only read-only protocol pilot,
-not available remote execution**. [The pilot](host-protocol.md) extracts shared
+Status: **INITIAL source-review now has complete opt-in source/tool/SSH wiring,
+not deployed or live-verified remote execution**. The [source-review vertical
+workflow](remote-source-review.md) connects discovery/preparation/admission/status/
+logs/collection/local review/two-sided cleanup behind explicit private approvals
+and exact remote runtime/policy/source pins. It preserves all existing host and
+controller guards. No config, remote runtime/auth approval or endpoint is installed;
+no live worker is run. Remote edits/checks/revisions remain unsupported by tools.
+The broader design below retains those remaining gates. [The pilot](host-protocol.md) extracts shared
 local collection and implements fixed SSH describe/status/log plus protocol-3
 initial/revision admission inspection and [receipt-bound logs](admission-log.md),
 but installs no endpoint and has no SSH submission/source/result transfer. Old
@@ -166,9 +172,11 @@ claims. Separate [controller REMOTE cleanup dispatch](controller-remote-cleanup.
 now fences one INITIAL/FIRST send against complete retained result/review proof and
 independently expected remote roots. Lost replies remain inspect-only; the host's
 explicit subset continuation is not automatically exposed by the controller.
-Separately versioned bounded authenticated payload/cleanup transport and installed
-tool integration remain missing. The existing read-only protocol 3 cannot carry
-these source bytes or cleanup requests.
+The separately versioned [INITIAL source-review adapter](remote-source-review.md)
+now supplies authenticated bounded payload/cleanup transport and tool integration
+for that narrow workflow only. It installs no config/endpoint/remote runtime.
+Broader revision/check-bearing transport remains missing. The existing read-only
+protocol 3 cannot carry these source bytes or cleanup requests.
 
 ## Source and result transfer invariants
 

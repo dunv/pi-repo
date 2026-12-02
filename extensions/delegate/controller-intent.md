@@ -1,5 +1,11 @@
 # Durable local controller intent (internal initial-task slice)
 
+The separate [INITIAL source-review workflow](remote-source-review.md) now wires
+these APIs to an authenticated fixed-command SSH adapter and opt-in tools. It
+installs no operator config/remote approval or endpoint. The APIs below remain
+transport-independent; the broader implementation/revision/check workflow is not
+exposed by that adapter.
+
 **Source-only; NOT an installed SSH submission or remote execution feature.**
 `controller-intent.mjs` retains the exact originating source and a one-shot
 SOURCE-PREPARATION handoff, plus a separate [initial admission handoff](controller-admission.md)
@@ -52,7 +58,11 @@ replaced or looked up by title. The operator supplies options:
 - additional canonical user-owned local `protectedRoots` covering known disposable
   work/build/cache roots; these are LOCAL exclusions, not remote path mappings;
 - fixed `transport: {ssh, target, runner, operatorConfig, home, path, expectedHost}`;
-- canonical local `repo` for creation only, optional synchronous pre-claim guard.
+- canonical local `repo` for creation only, optional synchronous pre-claim guard;
+- optional strict `executionContract` for the separate source-review adapter,
+  binding source/runtime/policy pins, remote source/state roots and worker slice.
+  When supplied it is frozen into configuration/configHash on every operation;
+  changing it blocks old handles. Existing contexts without it are unchanged.
 
 Only known non-secret local runtime fields are projected. The whole runtime,
 credential stores, refresh/access tokens, process environment, SDK/auth config,

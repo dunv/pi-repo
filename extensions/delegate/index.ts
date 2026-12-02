@@ -9,12 +9,14 @@ import { configuration } from "../pueue/backend.ts";
 import { literal, toolPresentation } from "../pueue/tool-presentation.ts";
 import { ENTRY, prepare, prepareRevision, attemptDirectory, runtimeFrom, save, writeTask } from "./core.mjs";
 import { listWorkspaces, collectWorkspace } from "./lifecycle.mjs";
+import { remoteReviewConfiguration, describeRemoteReview, submitRemoteReview, inspectRemoteReview, reviewRemoteReview, cleanupRemoteReview, isRemoteReview } from "./remote-review.mjs";
 import { withTaskLock } from "./lock.mjs";
 import { currentExecutionHost } from "./execution-host.mjs";
 import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace, configuredObserver } from "./workspace.mjs";
 
 const response = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: undefined });
 const backendSchema = Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude")], { description: "Normally omit; exact catalogue IDs select the harness. Anthropic uses Claude Code; local/OpenAI use Pi. No fallback." }));
+const executionHostSchema = Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Approved remote host ID; source-review only. Omit for local. No fallback." }));
 const thinkingSchema = Type.Union([Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")]);
 function owner(ctx: ExtensionContext) {
   const file = ctx.sessionManager.getSessionFile();
@@ -30,6 +32,7 @@ function renderSubmission(result: { content: Array<{ type: string; text?: string
   if (partial) return new Text("Preparing / submitting subagent…", 0, 0);
   try {
     const data = JSON.parse(raw);
+    if (isRemoteReview(data.task)) return new Text(`Remote source-review · ${literal(data.status?.phase ?? "UNVERIFIED")}\nTask: ${literal(data.task)}\nHost: ${literal(data.executionHost?.id)}\nReview and acceptance remain separate`, 0, 0);
     if (!data.nonce) return new Text(raw, 0, 0);
     return new Text(theme.fg("accent", `${data.phase === "QUEUED" ? "Queued" : data.phase ?? "State unknown"} · Pueue #${data.id ?? "?"}`) +
       (expanded ? `\nTask: ${data.task}\nPueue nonce: ${data.nonce}\nWorktree: ${data.worktree}\nArtifacts: ${data.artifacts}` : ""), 0, 0);
@@ -57,6 +60,11 @@ export default function (pi: ExtensionAPI) {
     if (result.disposableProtocol !== 1 || result.containmentProtocol !== 1) throw new Error("Activate the disposable scoped-worker runtime and start a fresh Pi session");
     return result;
   };
+  async function remoteConfig(config: any, expectedHost?: string) {
+    const value = await remoteReviewConfiguration(process.env.PI_DELEGATE_REMOTE_REVIEW, config);
+    if (!value || expectedHost !== undefined && value.transport.expectedHost.id !== expectedHost) throw new Error("Remote source-review host unavailable or unapproved; no local fallback");
+    return value;
+  }
   async function submit(task: any, config: any, start: number, signal: AbortSignal | undefined, ctx: ExtensionToolContext) {
     guard(start, signal);
     await writeTask(task); // Pending admission is visible even if the main agent dies.
@@ -86,10 +94,20 @@ export default function (pi: ExtensionAPI) {
         ...(expanded ? data.entries.map((entry: any) => `Route details: ${literal(JSON.stringify(entry))}`) : [])],
     })),
     description: "Discover exact delegate model routes without model/auth calls. Anthropic uses Claude Code; local/OpenAI use Pi. Select a listed model and thinking level; never silently fall back. Reserve local GMKtec models for simple mechanical work.",
-    parameters: Type.Object({ backend: backendSchema, provider: Type.Optional(Type.String({ maxLength: 128 })), query: Type.Optional(Type.String({ maxLength: 200 })),
+    parameters: Type.Object({ executionHost: executionHostSchema, backend: backendSchema, provider: Type.Optional(Type.String({ maxLength: 128 })), query: Type.Optional(Type.String({ maxLength: 200 })),
       offset: Type.Optional(Type.Integer({ minimum: 0 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) }),
     async execute(_id, input, _signal, _update, ctx) {
-      const entries = catalogue(await runtimeFrom(process.env.PI_DELEGATE_RUNTIME), ctx.modelRegistry, input), offset = input.offset ?? 0, limit = input.limit ?? 50;
+      const config = await runtimeFrom(process.env.PI_DELEGATE_RUNTIME);
+      let entries;
+      if (input.executionHost !== undefined) {
+        const description = await describeRemoteReview(await remoteConfig(config, input.executionHost));
+        entries = description.models.map((m: any) => ({ id: m.id, name: m.id, backend: m.backend, model: m.model,
+          provider: m.backend === "claude" ? "claude-code" : m.model.split("/")[0], configured: true, executionHost: description.executionHost,
+          capabilities: { sourceTools: true, plannedChecks: false, thinking: m.thinking }, authentication: { workerVerified: false } }))
+          .filter((m: any) => (!input.backend || m.backend === input.backend) && (!input.provider || m.provider === input.provider)
+            && (!input.query || m.id.toLowerCase().includes(input.query.toLowerCase())));
+      } else entries = catalogue(config, ctx.modelRegistry, input);
+      const offset = input.offset ?? 0, limit = input.limit ?? 50;
       return response({ entries: entries.slice(offset, offset + limit), total: entries.length, offset, nextOffset: offset + limit < entries.length ? offset + limit : null,
         fallback: false, workerReadinessVerified: false });
     },
@@ -105,24 +123,36 @@ export default function (pi: ExtensionAPI) {
       ]), data.interfaceVersion === 2 ? "OS allowlist · worker network host-wide · checks offline · access-only leases · readiness unverified" : "Tool boundary, not an OS sandbox · host network and HOME credentials accessible · readiness unverified"],
     })),
     description: "Discover operator-provided environment contract v1 or opt-in v2: source-review, implementation and implementation-checked. Reports tool capabilities, approved verification profiles and actual isolation limits; not sandbox/readiness proof. Select an explicit environment; no fallback. Model connectivity and task-network isolation are distinct.",
-    parameters: Type.Object({}),
-    async execute() {
-      const config = await runtimeFrom(process.env.PI_DELEGATE_RUNTIME), entries = environments(config);
+    parameters: Type.Object({ executionHost: executionHostSchema }),
+    async execute(_id, input) {
+      const config = await runtimeFrom(process.env.PI_DELEGATE_RUNTIME);
+      if (input.executionHost !== undefined) {
+        const remote = await describeRemoteReview(await remoteConfig(config, input.executionHost));
+        return response({ interfaceVersion: 2, executionHost: remote.executionHost, environments: [{ id: "source-review", interfaceVersion: 2,
+          capabilities: remote.capabilities, isolation: remote.isolation, verificationProfiles: [], launcher: null, path: null,
+          routes: { pi: remote.models.filter((m: any) => m.backend === "pi").map((m: any) => m.model), claude: remote.models.filter((m: any) => m.backend === "claude").map((m: any) => m.model) } }],
+          readinessVerified: false, checks: false, revisions: false });
+      }
+      const entries = environments(config);
       if (!entries) throw new Error("Activate a supported environment contract runtime; no fallback");
       return response({ interfaceVersion: config.environmentProtocol, executionHost: await currentExecutionHost(config), environments: entries, readinessVerified: false });
     },
   });
   pi.registerTool({
     name: "delegate_task", label: "Delegate isolated task", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["pueue_submit"],
-    description: "Run explicitly authorized work in a disposable sibling worktree. Snapshots current source without changing the parent index/branch. Supply exact model/thinking, a self-contained brief and explicit environment from delegate_environments. Only implementation-checked accepts a configured verification profile and checks; other environments require no profile and empty checks. No implicit SDK setup, retries, integration or publication. Workers cannot shell/commit/publish/delegate. V1 is not an OS sandbox; opt-in v2 requires approved preparation and auth routes. Main agent must review and apply/discard the result, retain needed data in its session, then call delegate_cleanup. No archive is made. Do not put operational journals/plans or irreplaceable data in disposable scratch.",
-    parameters: Type.Object({ repo: Type.String(), brief: Type.String({ minLength: 1, maxLength: 32000 }), backend: backendSchema, model: Type.String(), thinking: thinkingSchema,
+    description: "Run explicitly authorized work in a disposable sibling worktree. Snapshots current source without changing the parent index/branch. Supply exact model/thinking, a self-contained brief and explicit environment from delegate_environments. Only implementation-checked accepts a configured verification profile and checks; other environments require no profile and empty checks. No implicit SDK setup, retries, integration or publication. Workers cannot shell/commit/publish/delegate. V1 is not an OS sandbox; opt-in v2 requires approved preparation and auth routes. Main agent must review and apply/discard the result, retain needed data in its session, then call delegate_cleanup. No archive is made. Do not put operational journals/plans or irreplaceable data in disposable scratch. executionHost selects an explicitly approved remote source-review host.",
+    parameters: Type.Object({ executionHost: executionHostSchema, repo: Type.String(), brief: Type.String({ minLength: 1, maxLength: 32000 }), backend: backendSchema, model: Type.String(), thinking: thinkingSchema,
       environment: Type.Union([Type.Literal("source-review"), Type.Literal("implementation"), Type.Literal("implementation-checked")]),
       profile: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,64}$" })), checks: Type.Array(Type.Object({ kind: Type.Union([Type.Literal("test"), Type.Literal("build")]),
         targets: Type.Array(Type.String(), { minItems: 1, maxItems: 32 }) }), { maxItems: 8 }) }),
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold("Subagent · task")) + `\n${args.model} · requested thinking: ${args.thinking}`, 0, 0); },
     renderResult(result, { expanded, isPartial }, theme) { return renderSubmission(result, expanded, isPartial, theme); },
     async execute(_id, input, signal, _update, ctx) {
-      const start = epoch, config = await runtime(), namespace = configuration(process.env)?.namespace;
+      const start = epoch, config = await runtime();
+      if (input.executionHost !== undefined) return response(await submitRemoteReview(input, owner(ctx), await remoteConfig(config, input.executionHost), {
+        guard: () => guard(start, signal), onIntent: (entry: any) => { guard(start, signal); pi.appendEntry("pi.delegate.remote-review.v1", entry); },
+      }));
+      const namespace = configuration(process.env)?.namespace;
       if (![1, 2].includes(config.environmentProtocol)) throw new Error("Activate a supported environment contract runtime; no fallback");
       if (!namespace) throw new Error("Pueue namespace unavailable");
       guard(start, signal);
@@ -138,6 +168,7 @@ export default function (pi: ExtensionAPI) {
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold("Subagent · follow-up")) + `\n${args.model} · requested thinking: ${args.thinking}`, 0, 0); },
     renderResult(result, { expanded, isPartial }, theme) { return renderSubmission(result, expanded, isPartial, theme); },
     async execute(_id, input, signal, _update, ctx) {
+      if (isRemoteReview(input.task)) throw new Error("Remote source-review revisions are not supported by this milestone; retain the same host/workspace, no local fallback");
       const start = epoch, config = await runtime();
       if (![1, 2].includes(config.environmentProtocol)) throw new Error("Activate a supported environment contract runtime; no fallback");
       return withTaskLock(config, input.task, false, async () => {
@@ -151,14 +182,19 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_review", label: "Collect delegate result", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["worktree_panel_target"],
-    description: "List disposable workspaces, or collect an idle workspace result by task UUID, regardless of spawning session. Orphans can be inspected/continued without adoption. Reports are untrusted; main agent reads the full patch/new files/context/checks and reports a verdict. Collection is not acceptance or integration. Preserve needed results, then apply/discard and call delegate_cleanup. No automatic retry, publication or cleanup.",
-    parameters: Type.Object({ task: Type.Optional(Type.String()), openDiff: Type.Optional(Type.Boolean()) }),
+    description: "List disposable workspaces, or collect an idle workspace result by task UUID, regardless of spawning session. Orphans can be inspected/continued without adoption. Reports are untrusted; main agent reads the full patch/new files/context/checks and reports a verdict. Collection is not acceptance or integration. Preserve needed results, then apply/discard and call delegate_cleanup. No automatic retry, publication or cleanup. Remote-review handles support statusOnly/logs; results are inert local files, not Git worktrees.",
+    parameters: Type.Object({ task: Type.Optional(Type.String()), openDiff: Type.Optional(Type.Boolean()), statusOnly: Type.Optional(Type.Boolean()),
+      logs: Type.Optional(Type.Boolean()), offset: Type.Optional(Type.Integer({ minimum: 0 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16384 })) }),
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold(args.task ? "Subagent · collect changes and report" : "Subagents · workspaces")), 0, 0); },
     renderResult(result, { expanded, isPartial }, theme) {
       const raw = result.content.filter(b => b.type === "text").map(b => b.text).join("\n");
       if (isPartial) return new Text("Collecting subagent changes and report…", 0, 0);
       try {
         const data = JSON.parse(raw);
+        if (isRemoteReview(data.task)) return new Text([`Remote source-review · ${literal(data.task)}`,
+          data.collected ? `Retained result · mirror ${literal(data.mirrorState)} · review verdict is separate` : "Read-only remote evidence · no acceptance or replay authority",
+          `State: ${literal(data.status?.phase ?? data.remoteQuery ?? "UNVERIFIED")}${data.statusIsHistorical ? " (historical result)" : ""}`,
+          ...(data.mirrorState === "HANDOFF_RECORDED" ? [`Review files (historical handoff): ${literal(data.mirror)}`] : []), ...(expanded ? [literal(raw)] : [])].join("\n"), 0, 0);
         if (Array.isArray(data)) return new Text(data.length ? data.map(t => `${t.task} · ${t.model}\n  ${t.worktree}`).join("\n") : "No disposable workspaces.", 0, 0);
         const lines = [theme.fg("accent", `Workspace idle · ${data.status.phase}`), "Changes collected · review verdict is separate",
           `Checks: ${data.missingChecks.length ? `missing/current passing evidence needed for indices: ${data.missingChecks.join(", ")}` : data.checks.length ? "all planned checks have current passing evidence" : "none planned"}`,
@@ -178,6 +214,14 @@ export default function (pi: ExtensionAPI) {
     },
     async execute(_id, input, signal, _update, ctx) {
       const start = epoch, config = await runtime();
+      if (isRemoteReview(input.task)) {
+        if (!input.logs && (input.offset !== undefined || input.limit !== undefined)) throw new Error("Log byte bounds require logs=true");
+        if (input.openDiff) throw new Error("Remote review mirrors are inert files, not Git worktrees; read their baseline/current/review files instead");
+        const remote = await remoteConfig(config);
+        if (input.statusOnly || input.logs) return response(await inspectRemoteReview(input.task!, remote, { logs: input.logs, offset: input.offset, limit: input.limit }));
+        return response(await reviewRemoteReview(input.task!, remote, { guard: () => guard(start, signal) }));
+      }
+      if (input.statusOnly || input.logs || input.offset !== undefined || input.limit !== undefined) throw new Error("Status/log parameters require a remote-review task handle; use Pueue for local jobs");
       if (!input.task) {
         return response(await listWorkspaces(config));
       }
@@ -193,7 +237,11 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_cleanup", label: "Remove disposable workspace", exposure: "model-only", executionMode: "sequential",
-    ...toolPresentation("Subagent · workspace cleanup", (data, expanded) => ({
+    ...toolPresentation("Subagent · workspace cleanup", (data, expanded) => isRemoteReview(data.task) ? ({
+      heading: data.remoteCleanupDispatch === "ACKNOWLEDGED" ? "Remote source-review · cleanup acknowledged" : "Remote source-review · inspection only",
+      lines: [`Task: ${literal(data.task)}`, "Remote and local removal have separate guards · controller evidence retained · no archive",
+        ...(expanded ? [literal(JSON.stringify(data))] : [])],
+    }) : ({
       heading: Array.isArray(data.removed) ? "Subagent · Disposable workspace removed" : "Subagent · Workspace inspected (not removed)",
       ink: Array.isArray(data.removed) ? "success" : "muted",
       lines: [`Task: ${literal(data.task)}`,
@@ -204,10 +252,16 @@ export default function (pi: ExtensionAPI) {
           ...(data.removed ?? data.paths).map((path: string) => `${data.removed ? "Removed" : "Removal scope"}: ${literal(path)}`),
           ...(data.summary ? [`Summary: ${literal(data.summary)}`] : [])] : [])],
     })),
-    description: "Inspect a disposable workspace, or after result handoff remove its worktree/ref/build output and task-local temporary records with explicit used/discarded disposition and summary. Normal authorized delegation includes this cleanup; no separate user confirmation or UI required. No archive, enrollment, original-session ownership or takeover protocol. Main agent must already have applied/discarded the result and retained needed data. Current worker jobs/scopes and foreground/build users must be idle. Never follow shared symlink targets or delete main/originating sessions or real operational journals/plans. Installation does not migrate/delete legacy records.",
+    description: "Inspect a disposable workspace, or after result handoff remove its worktree/ref/build output and task-local temporary records with explicit used/discarded disposition and summary. Normal authorized delegation includes this cleanup; no separate user confirmation or UI required. No archive, enrollment, original-session ownership or takeover protocol. Main agent must already have applied/discarded the result and retained needed data. Current worker jobs/scopes and foreground/build users must be idle. Never follow shared symlink targets or delete main/originating sessions or real operational journals/plans. Installation does not migrate/delete legacy records. Remote-review cleanup separately guards remote scratch and local mirror; durable controller evidence remains.",
     parameters: Type.Object({ task: Type.String(), disposition: Type.Optional(Type.Union([Type.Literal("used"), Type.Literal("discarded")])), summary: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })) }),
     async execute(_id, input, signal, _update, ctx) {
-      const start = epoch, config = await runtime(), who = owner(ctx), observe = configuredObserver(), check = () => guard(start, signal);
+      const start = epoch, config = await runtime(), who = owner(ctx), check = () => guard(start, signal);
+      if (isRemoteReview(input.task)) {
+        const result = await cleanupRemoteReview(input.task, { ...input, sessionFiles: [who.file] }, await remoteConfig(config), { guard: check });
+        if (input.disposition !== undefined && start === epoch && !signal?.aborted) pi.appendEntry("pi.delegate.remote-review-cleaned.v1", result);
+        return response(result);
+      }
+      const observe = configuredObserver();
       if (input.disposition === undefined && input.summary === undefined) {
         const gate = await inspectWorkspace(config, input.task, observe, who); check();
         return response({ task: input.task, paths: gate.paths, branch: gate.task.branch, sourceStamp: gate.sourceStamp, archived: false,

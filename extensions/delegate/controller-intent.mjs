@@ -14,6 +14,7 @@ import { resultOriginIdentity, remoteSourceBase, openReviewRoot, RESULT_LIMITS, 
 import { cleanupReviewMirror } from './mirror-cleanup.mjs';
 import { sshInvocation } from './host-client.mjs';
 import { HOST_PROTOCOL, keys, isUUID, validHost, sameHost } from './host-protocol.mjs';
+import { contract as reviewContract } from './remote-review-protocol.mjs';
 
 export const CONTROLLER_LIMITS = Object.freeze({ control: 1024 * 1024, source: SOURCE_LIMITS.envelope + 1, request: SOURCE_LIMITS.envelope + 1024 * 1024 });
 const FILES = ['intent.json', 'source.json', 'intent-complete.json', 'prepare-send.json', 'prepare-reply.json', 'prepare-complete.json',
@@ -113,7 +114,8 @@ async function context(options) {
   const root = await openReviewRoot(rootPath);
   try {
     const rootIdentity = identity(await root.stat()); if (!validIdentity(rootIdentity)) fail();
-    const configuration = { runtime, mirrorRoot, protectedRoots, transport }, configHash = digest(JSON.stringify(configuration));
+    const configuration = { runtime, mirrorRoot, protectedRoots, transport,
+      ...(options.executionContract === undefined ? {} : { executionContract: reviewContract(options.executionContract) }) }, configHash = digest(JSON.stringify(configuration));
     return { runtime: localRuntime, configuration, root, rootPath, rootIdentity, mirrorRoot, excluded, transport, configHash,
       localHost, lockRuntime: { ...localRuntime, state: rootPath } };
   } catch (e) { await root.close(); throw e; }
@@ -541,6 +543,17 @@ export async function readControllerInitialResult(input, options) {
     await rootMatches(ctx); await originMatches(ctx, state.ready.intent.originIdentity);
     return { result: state.collection.result, binding: initialBinding(state.claim, state.ready.source), origin: state.ready.source,
       originIdentity: state.ready.intent.originIdentity, remoteState: 'UNVERIFIED', accepted: false, reviewRequired: true };
+  }));
+}
+// Historical retained handoff, NOT current mirror existence or cleanup authority.
+export async function readControllerInitialReview(input, options) {
+  const req = resultInput(input);
+  return withContext(options, ctx => withTaskLock(ctx.lockRuntime, req.task, true, async () => {
+    const state = await resultContext(ctx, req);
+    if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedResultFingerprint || !state.review.complete) fail();
+    await rootMatches(ctx); await originMatches(ctx, state.ready.intent.originIdentity);
+    return { mirror: state.review.reply.mirror, mirrorIdentity: state.review.reply.identity, sourceState: state.review.reply.sourceState,
+      resultFingerprint: state.collection.result.fingerprint, remoteState: 'UNVERIFIED', accepted: false };
   }));
 }
 export async function materializeControllerInitialReview(input, options) {
@@ -1077,6 +1090,15 @@ async function dispatchControllerRemoteCleanup(input, options, revision) {
       return { ...response.result, operation, dispatch: 'ACKNOWLEDGED', remoteState: 'UNVERIFIED', accepted: false };
     } catch { throw new ControllerIntentError('DISPATCH_UNKNOWN'); }
   })));
+}
+export async function readControllerInitialRemoteCleanup(input, options) {
+  const req = resultInput(input);
+  return withContext(options, ctx => withTaskLock(ctx.lockRuntime, req.task, true, async () => {
+    const state = await resultContext(ctx, req), records = await remoteCleanupRecords(ctx, state.claim, true, state.collection, state.review, false);
+    if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedResultFingerprint || !records.complete) fail();
+    await rootMatches(ctx); await originMatches(ctx, state.ready.intent.originIdentity);
+    return { result: records.reply.response.result, dispatch: 'ACKNOWLEDGED', remoteState: 'UNVERIFIED', accepted: false };
+  }));
 }
 export const dispatchControllerInitialRemoteCleanup = (input, options) => dispatchControllerRemoteCleanup(input, options, false);
 export const dispatchControllerRevisionRemoteCleanup = (input, options) => dispatchControllerRemoteCleanup(input, options, true);

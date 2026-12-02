@@ -6,7 +6,7 @@ not a claim of kernel isolation, network egress filtering or general certificati
 
 ## Interface
 
-The same three names and source/check capabilities apply. Runtime
+The same three names and source/check capabilities apply by default. Runtime
 `environmentProtocol: 2` requires these exact fields for each environment:
 
 ```json
@@ -39,6 +39,23 @@ The policy seal, routes and purpose launchers are frozen in each task. A policy 
 data only: `{version: 1, operator: "implementation-name", settings: {...}}`.
 Its exact bytes must match the declared SHA256. The operator validates the
 implementation-specific settings; pi-repo never evaluates policy code.
+
+### Explicit source-review-only purpose set
+
+A separately prepared v2 operator may explicitly set
+`environmentPurposes: ["source-review"]` and supply ONLY `environments.source-review`.
+This is the sole supported narrowing; v1, unknown/duplicate purposes and other
+subsets refuse. Without this field, the original exact three-environment contract
+is unchanged. Missing environments cannot be requested, inferred or silently added.
+The selected descriptor still freezes the same v2 policy/routes/launcher/capabilities;
+remote preparation/admission additionally bind the exact immutable runtime bytes.
+
+This permits a no-check source-review runtime with `profiles: {}` rather than a
+fabricated checked approval. It does NOT relax any rule for an advertised checked
+environment or approve edits, revisions, checks, auth or deployment. The dedicated
+[narrow remote operator](remote-source-review.md) is INITIAL Pi/no-auth only; the
+existing workstation v2 operator still declares all three purposes and requires
+its real prepared checks. New runtime/source/policy pins need separate approval.
 
 ## Launcher invocation
 
@@ -146,7 +163,8 @@ the view for the current branch HEAD while retaining the original base tree.
 ## Deployment and limits
 
 NixOS declares `programs.pi-delegate-sandbox.enable = false` by default. Enabling
-requires explicitly prepared checks and a compatible source pin; unsupported hosts
+requires explicitly prepared checks when it declares checked execution, and a
+compatible source pin; unsupported hosts
 or routes fail rather than downgrade. No provisioner, refresh broker/daemon,
 retention policy, publication or activation is installed automatically.
 

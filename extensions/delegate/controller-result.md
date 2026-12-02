@@ -125,6 +125,18 @@ is separate again. Separate [controller LOCAL cleanup transactions](controller-m
 now bind exact retained result/review/materialization with current guards and
 explicit same-intent closing-subset completion. No journal deletion API is added.
 
+## Historical handoff accessor
+
+`readControllerInitialReview` takes the same independently supplied original/result
+hashes as result reads, requires the complete validated result/review prefix and
+unchanged controller root/origin identity, and returns only the retained mirror
+path/identity/sourceState/result hash with remoteState=UNVERIFIED and accepted=false.
+It neither probes/recreates the mirror nor authorizes cleanup. The separate
+[source-review tool adapter](remote-source-review.md) uses it to present bounded
+inert-file handoff metadata and to supply the independent original identity to
+LOCAL cleanup; it checks local cleanup milestones separately and withholds cleaned
+mirror file paths. No new record, repair or collection is performed.
+
 ## Verification and next boundary
 
 `test/controller-result.test.mjs` uses real temporary Git/locks/fsync/storage and

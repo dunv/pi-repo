@@ -109,7 +109,7 @@ test('structured brief guidance keeps brief text free-form alongside explicit en
   assert.deepEqual(loaded.errors, []);
   const tools = loaded.extensions[0].tools;
   const expected = {
-    delegate_task: ['repo', 'brief', 'backend', 'model', 'thinking', 'environment', 'profile', 'checks'],
+    delegate_task: ['repo', 'brief', 'backend', 'model', 'thinking', 'environment', 'profile', 'checks', 'executionHost'],
     delegate_revise: ['task', 'expectedNonce', 'expectedFingerprint', 'brief', 'backend', 'model', 'thinking'],
   };
   for (const [name, fields] of Object.entries(expected)) {
@@ -119,5 +119,10 @@ test('structured brief guidance keeps brief text free-form alongside explicit en
     assert.equal(schema.properties.brief.minLength, 1);
     assert.equal(schema.properties.brief.maxLength, 32000);
     assert.equal(schema.properties.brief.pattern, undefined, 'headings are guidance, not validation');
+    if (name === 'delegate_task') {
+      assert.equal(schema.properties.executionHost.type, 'string');
+      assert.ok(!schema.required.includes('executionHost'), 'omitting the host preserves the existing local default');
+      assert.match(schema.properties.executionHost.description, /No fallback/);
+    }
   }
 });
