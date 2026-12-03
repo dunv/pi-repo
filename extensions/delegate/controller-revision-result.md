@@ -1,5 +1,11 @@
 # Controller FIRST-revision result and predecessor-aware review (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now exposes these FIRST collection/review operations. `readControllerRevisionReview`
+returns only the fully validated retained handoff metadata, even after separately
+acknowledged mirror cleanup; it never probes/recreates the mirror. No chaining or
+deployment is inferred from this integration.
+
 **Source-only; no installed transport, delegate tool, worker or endpoint.**
 `controller-intent.mjs` now extends the [revision admission handoff](controller-revision-admission.md)
 with ONE separately fenced current result collection and ONE explicit local review

@@ -84,8 +84,11 @@ explicit activation, and a bounded live writable smoke with actual cgroup/resour
 and unrelated-service checks. Preserve matching old configuration/runtime evidence
 for old/uncertain handles; never restart/reset the backend to upgrade tasks.
 
-Remote revision tools/chaining and check-bearing collection remain unsupported.
-The internal first-revision APIs do NOT establish arbitrary chaining. Checked
+Protocol 2 still has no revisions or check-bearing collection. A separately
+approved [payload protocol 3](remote-first-execution.md) exposes ONE FIRST same-host
+follow-up, with its own immutable runtime/policy from INITIAL creation. It cannot
+upgrade protocol-2 tasks. Arbitrary chaining remains unsupported; the internal
+first-revision APIs do NOT establish arbitrary chaining. Checked
 execution additionally needs exact prepared profiles, host-bound source provenance,
 complete validated check evidence, offline credential-free namespaces and the
 aggregate heavy-check lock. Do not advertise either capability until its complete

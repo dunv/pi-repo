@@ -1,16 +1,18 @@
-// INITIAL remote controller workflow (RO v1, explicit no-check v2).
-// No local worktree, local Pueue proxy,
-// model fallback, polling, automatic recovery, integration or configuration setup.
+// Fixed-host remote controller workflow: INITIAL and explicit FIRST follow-up.
+// No local proxy, fallback, polling, automatic recovery/integration or setup.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { privateJSON, digest } from './core.mjs';
 import { keys, validHost, isUUID } from './host-protocol.mjs';
 import { validRemoteOwner } from './owner.mjs';
-import { contract, absolute, RemoteReviewError } from './remote-review-protocol.mjs';
+import { contract, absolute, RemoteReviewError, REMOTE_REVISION_PROTOCOL } from './remote-review-protocol.mjs';
 import { requestRemoteReview, remoteReviewSender, remoteReviewInvocation } from './remote-review-client.mjs';
 import { createControllerIntent, dispatchControllerPreparation, dispatchControllerAdmission, inspectControllerIntent,
-  dispatchControllerCollection, readControllerInitialResult, materializeControllerInitialReview, readControllerInitialReview,
-  dispatchControllerInitialRemoteCleanup, readControllerInitialRemoteCleanup, cleanupControllerInitialReview } from './controller-intent.mjs';
+  dispatchControllerCollection, readControllerInitialResult, readControllerInitialPlan, materializeControllerInitialReview, readControllerInitialReview,
+  dispatchControllerInitialRemoteCleanup, readControllerInitialRemoteCleanup, cleanupControllerInitialReview,
+  createControllerRevisionIntent, dispatchControllerRevisionPreparation, dispatchControllerRevisionAdmission,
+  dispatchControllerRevisionCollection, readControllerRevisionResult, materializeControllerRevisionReview, readControllerRevisionReview,
+  dispatchControllerRevisionRemoteCleanup, readControllerRevisionRemoteCleanup, cleanupControllerRevisionReview } from './controller-intent.mjs';
 
 export const remoteReviewHandle = task => `remote-review:${task}`;
 export const isRemoteReview = task => typeof task === 'string' && task.startsWith('remote-review:');
@@ -28,7 +30,7 @@ export async function remoteReviewConfiguration(path, runtime) {
   const executionContract = contract(cfg.executionContract);
   const probe = { protocol: executionContract.protocol, requestId: randomUUID(), operation: 'describe', expectedHost: cfg.transport.expectedHost,
     contract: executionContract, requestHash: digest('{}'), payload: {} };
-  remoteReviewInvocation(cfg.transport, probe); // Fixed config validation, no SSH.
+  remoteReviewInvocation(cfg.transport, probe);
   return { runtime, controllerRoot: cfg.controllerRoot, mirrorRoot: cfg.mirrorRoot, protectedRoots: [...cfg.protectedRoots],
     transport: structuredClone(cfg.transport), executionContract };
 }
@@ -44,31 +46,40 @@ export async function describeRemoteReview(options) {
     isolation: reply.result.isolation, models: reply.result.models, verificationProfiles: [] }];
   const models = [...new Map(environments.flatMap(e => e.models).map(m => [m.id, m])).values()];
   return { executionHost: cfg.transport.expectedHost, ...reply.result, environments, models,
-    remoteExecution: cfg.executionContract.protocol === 1 ? 'source-review-only' : 'initial-no-check' };
+    remoteExecution: cfg.executionContract.protocol === 1 ? 'source-review-only' : cfg.executionContract.protocol === 2 ? 'initial-no-check' : 'first-revision-no-check' };
 }
 async function openTask(handle, options, inspectOnly = false) {
   const cfg = configuration(options), task = taskId(handle), expectedHost = cfg.transport.expectedHost;
   const seen = await inspectControllerIntent({ task, expectedHost }, cfg);
-  if (seen.firstRevision || !inspectOnly && seen.localIntent !== 'READY') throw new RemoteReviewError('INCOMPLETE_OR_UNSUPPORTED');
-  const query = { task, expectedHost, expectedFingerprint: seen.fingerprint };
-  return { cfg, task, seen, query };
+  if (seen.firstRevision && cfg.executionContract.protocol !== REMOTE_REVISION_PROTOCOL
+    || !inspectOnly && seen.localIntent !== 'READY') throw new RemoteReviewError('INCOMPLETE_OR_UNSUPPORTED');
+  return { cfg, task, seen, query: { task, expectedHost, expectedFingerprint: seen.fingerprint } };
+}
+function attemptState(state) { return state.seen.firstRevision ?? state.seen; }
+function attemptQuery(state) {
+  const { query, seen } = state, revision = seen.firstRevision;
+  return { ...query, expectedResultFingerprint: seen.initialResultFingerprint,
+    ...(revision ? { attempt: revision.attempt, expectedRevisionFingerprint: revision.fingerprint } : {}) };
+}
+function resultQuery(state) {
+  return { ...attemptQuery(state), ...(state.seen.firstRevision ? { expectedRevisionResultFingerprint: state.seen.firstRevision.resultFingerprint } : {}) };
 }
 async function status(state) {
-  const { cfg, task, seen } = state;
-  return (await requestRemoteReview(cfg.transport, cfg.executionContract, 'status', { task, expectedHost: cfg.transport.expectedHost, nonce: seen.admissionNonce })).result;
+  const { cfg, task, seen } = state, revision = seen.firstRevision;
+  return (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-status' : 'status', {
+    task, expectedHost: cfg.transport.expectedHost, nonce: revision?.admissionNonce ?? seen.admissionNonce,
+    ...(revision ? { attempt: revision.attempt } : {}) })).result;
 }
 export async function submitRemoteReview(input, owner, options, { guard = () => {}, onIntent = _entry => {} } = {}) {
   input = structuredClone(input); owner = structuredClone(owner);
   const cfg = configuration(options);
   if (input.executionHost !== cfg.transport.expectedHost.id || !['source-review', 'implementation'].includes(input.environment) || input.profile !== undefined || input.checks?.length !== 0
     || typeof input.brief !== 'string' || !input.brief.trim() || input.brief.length > 32000) throw new RemoteReviewError('INVALID_REQUEST');
-  // Pi permits named session IDs (including Taskboard's tb-...-explain), not
-  // just UUIDs. Reject malformed descriptive metadata before even a handshake
-  // or task allocation; task/admission identifiers remain strict UUIDs.
+  // Descriptive Pi/Taskboard session IDs are not transaction UUIDs. Reject bad
+  // metadata before handshake/allocation; all workload identities stay UUIDs.
   if (owner?.name !== undefined && typeof owner.name !== 'string') throw new RemoteReviewError('INVALID_OWNER_BEFORE_SUBMISSION');
   const remoteOwner = { session: owner?.session, ...(owner?.name ? { name: owner.name.slice(0, 80) } : {}) };
   if (!validRemoteOwner(remoteOwner)) throw new RemoteReviewError('INVALID_OWNER_BEFORE_SUBMISSION');
-  // Handshake before source export/disclosure. No model/auth probe or bootstrap.
   const description = await describeRemoteReview(cfg), selected = description.environments.find(e => e.id === input.environment)?.models.find(m => m.id === input.model);
   if (!selected || input.backend !== undefined && input.backend !== selected.backend || !selected.thinking.includes(input.thinking)) throw new RemoteReviewError('UNSUPPORTED_ROUTE');
   const task = randomUUID(), handle = remoteReviewHandle(task), expectedHost = cfg.transport.expectedHost;
@@ -79,7 +90,6 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
       owner: remoteOwner }, { ...cfg, repo: input.repo, guard });
     const query = { task, expectedHost, expectedFingerprint: intent.fingerprint };
     await onIntent({ task: handle, executionHost: expectedHost, fingerprint: intent.fingerprint, nonce: intent.admissionNonce });
-    // Once entered, dispatch may have sent or fenced work even if it throws.
     dispatchAttempted = true;
     await dispatchControllerPreparation(query, { ...cfg, guard });
     guard(); await dispatchControllerAdmission(query, { ...cfg, guard });
@@ -92,83 +102,131 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
     throw new Error(`Remote source-review task ${handle} retained. Outcome may be unknown; inspect this handle, never resubmit or fall back locally.`);
   }
 }
-/**
- * @param {string} handle
- * @param {any} options
- * @param {{logs?: boolean, offset?: number, limit?: number}} [inspection]
- */
+export async function reviseRemoteReview(input, options, { guard = () => {}, onIntent = _entry => {} } = {}) {
+  input = structuredClone(input);
+  const state = await openTask(input.task, options), { cfg, seen, query } = state;
+  if (cfg.executionContract.protocol !== REMOTE_REVISION_PROTOCOL) throw new Error('Remote revisions require separately approved payload protocol 3; no local fallback');
+  if (!keys(input, ['task', 'expectedNonce', 'expectedFingerprint', 'model', 'thinking', 'brief', 'backend'],
+    ['task', 'expectedNonce', 'expectedFingerprint', 'model', 'thinking', 'brief'])) throw new RemoteReviewError('INVALID_REQUEST');
+  if (seen.firstRevision) throw new Error('Only one FIRST remote follow-up is supported, including incomplete candidates; retain this host/workspace, no replay or local fallback');
+  if (seen.collectionDispatch !== 'ACKNOWLEDGED' || seen.reviewHandoff !== 'ACKNOWLEDGED' || seen.remoteCleanupDispatch !== 'NOT_CLAIMED'
+    || input.expectedNonce !== seen.admissionNonce || input.expectedFingerprint !== seen.initialResultFingerprint
+    || typeof input.brief !== 'string' || !input.brief.trim() || input.brief.length > 32000) throw new RemoteReviewError('STALE_OR_INCOMPLETE_REVISION');
+  const predecessor = await readControllerInitialResult(attemptQuery(state), cfg);
+  const description = await describeRemoteReview(cfg);
+  // The original purpose is retained in the controller intent, not supplied by
+  // the caller or guessed from a route available in some other environment.
+  const plan = await readControllerRemotePlan(state);
+  const selected = description.environments.find(e => e.id === plan.environment)?.models.find(m => m.id === input.model);
+  if (!selected || input.backend !== undefined && input.backend !== selected.backend || !selected.thinking.includes(input.thinking)
+    || predecessor.binding.nonce !== input.expectedNonce) throw new RemoteReviewError('UNSUPPORTED_ROUTE');
+  const attempt = randomUUID(); let dispatchAttempted = false;
+  try {
+    const intent = await createControllerRevisionIntent({ ...query, expectedResultFingerprint: input.expectedFingerprint, attempt,
+      preparationNonce: randomUUID(), admissionNonce: randomUUID(), plan: { backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief } }, { ...cfg, guard });
+    const next = { ...query, expectedResultFingerprint: input.expectedFingerprint, attempt, expectedRevisionFingerprint: intent.revisionFingerprint };
+    await onIntent({ task: input.task, attempt, executionHost: cfg.transport.expectedHost, nonce: intent.admissionNonce, revisionFingerprint: intent.revisionFingerprint });
+    dispatchAttempted = true;
+    await dispatchControllerRevisionPreparation(next, { ...cfg, guard });
+    guard(); await dispatchControllerRevisionAdmission(next, { ...cfg, guard });
+    const current = await status(await openTask(input.task, cfg)); guard();
+    return { task: input.task, attempt, executionHost: cfg.transport.expectedHost, nonce: intent.admissionNonce, status: current,
+      backend: selected.backend, model: selected.model, thinking: input.thinking, environment: plan.environment, revisionLimit: 1,
+      reviewRequired: true, accepted: false, fallback: false };
+  } catch {
+    if (!dispatchAttempted) throw new Error(`Local revision preparation/handoff for ${input.task} attempt ${attempt} failed before dispatch. No remote revision preparation/admission was attempted by this call. Retain records; inspect, never replace identities or fall back locally.`);
+    throw new Error(`Remote revision ${input.task} attempt ${attempt} retained. Outcome may be unknown; inspect this handle, never resubmit or fall back locally.`);
+  }
+}
+// Plan access uses the controller's full validated original context. This helper
+// is supplied by the controller module rather than trusting a raw journal file.
+async function readControllerRemotePlan(state) {
+  return readControllerInitialPlan(attemptQuery(state), state.cfg);
+}
+/** @param {string} handle @param {any} options @param {{logs?:boolean,offset?:number,limit?:number}} [inspection] */
 export async function inspectRemoteReview(handle, options, { logs = false, offset, limit } = {}) {
-  const state = await openTask(handle, options, true), { cfg, task, seen } = state;
+  const state = await openTask(handle, options, true), { cfg, task, seen } = state, tail = attemptState(state), revision = seen.firstRevision;
   let current;
-  try { current = !logs && seen.preparationDispatch !== 'ACKNOWLEDGED'
-    ? { remotePreparation: (await requestRemoteReview(cfg.transport, cfg.executionContract, 'preparation-status', { task, expectedHost: cfg.transport.expectedHost, nonce: seen.preparationNonce })).result }
-    : logs ? (await requestRemoteReview(cfg.transport, cfg.executionContract, 'log', { task, expectedHost: cfg.transport.expectedHost,
-    nonce: seen.admissionNonce, attempt: null, ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) })).result : { status: await status(state) }; }
-  catch { current = { remoteQuery: 'UNAVAILABLE' }; }
+  try {
+    if (!logs && tail.preparationDispatch !== 'ACKNOWLEDGED') current = {
+      remotePreparation: (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-preparation-status' : 'preparation-status', {
+        task, expectedHost: cfg.transport.expectedHost, nonce: tail.preparationNonce, ...(revision ? { attempt: revision.attempt } : {}) })).result };
+    else if (logs) current = (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-log' : 'log', {
+      task, expectedHost: cfg.transport.expectedHost, nonce: tail.admissionNonce, attempt: revision?.attempt ?? null,
+      ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) })).result;
+    else current = { status: await status(state) };
+  } catch { current = { remoteQuery: 'UNAVAILABLE' }; }
   return { task: handle, executionHost: cfg.transport.expectedHost, controller: seen, ...current, accepted: false, recovery: 'INSPECT_ONLY' };
 }
 export async function reviewRemoteReview(handle, options, { guard = () => {} } = {}) {
-  let state = await openTask(handle, options), { cfg, query, seen } = state;
-  if (seen.remoteCleanupDispatch !== 'NOT_CLAIMED') {
-    // Historical retained results remain reviewable; no recollection or mirror
-    // recreation follows remote cleanup or ambiguous cleanup outcome.
-    if (seen.collectionDispatch !== 'ACKNOWLEDGED' || seen.reviewHandoff !== 'ACKNOWLEDGED') throw new RemoteReviewError('INCOMPLETE');
+  let state = await openTask(handle, options), { cfg } = state, tail = attemptState(state);
+  const revision = !!state.seen.firstRevision;
+  if (tail.remoteCleanupDispatch !== 'NOT_CLAIMED' && (tail.collectionDispatch !== 'ACKNOWLEDGED' || tail.reviewHandoff !== 'ACKNOWLEDGED')) throw new RemoteReviewError('INCOMPLETE');
+  if (tail.collectionDispatch === 'NOT_CLAIMED') {
+    // Missing local revision acknowledgements cannot be repaired by observing a
+    // remote terminal row; return inspection without attempting collection.
+    if (revision && tail.admissionDispatch !== 'ACKNOWLEDGED') return { ...(await inspectRemoteReview(handle, cfg)), collected: false };
+    const current = await status(state);
+    if (current.admission !== 'CONFIRMED' || !['EXITED', 'KILLED', 'ABSENT'].includes(current.phase)) return {
+      task: handle, executionHost: cfg.transport.expectedHost, status: current, collected: false, accepted: false, recovery: 'INSPECT_ONLY' };
+    guard(); await (revision ? dispatchControllerRevisionCollection : dispatchControllerCollection)(revision ? attemptQuery(state) : state.query, { ...cfg, guard });
+    state = await openTask(handle, cfg); tail = attemptState(state);
   }
-  let current = null;
-  if (seen.collectionDispatch === 'NOT_CLAIMED') {
-    current = await status(state);
-    if (current.admission !== 'CONFIRMED' || !['EXITED', 'KILLED', 'ABSENT'].includes(current.phase)) {
-      return { task: handle, executionHost: cfg.transport.expectedHost, status: current, collected: false, accepted: false, recovery: 'INSPECT_ONLY' };
-    }
-    guard(); await dispatchControllerCollection(query, { ...cfg, guard });
-    state = await openTask(handle, cfg); seen = state.seen;
-  }
-  if (seen.collectionDispatch !== 'ACKNOWLEDGED') throw new RemoteReviewError('COLLECTION_UNKNOWN');
-  const resultQuery = { ...query, expectedResultFingerprint: seen.initialResultFingerprint };
-  const saved = await readControllerInitialResult(resultQuery, cfg);
-  if (seen.reviewHandoff === 'NOT_CLAIMED') { guard(); await materializeControllerInitialReview(resultQuery, { ...cfg, guard }); }
-  else if (seen.reviewHandoff !== 'ACKNOWLEDGED') throw new RemoteReviewError('REVIEW_UNKNOWN');
-  const review = await readControllerInitialReview(resultQuery, cfg), final = await openTask(handle, cfg), cleanup = final.seen.reviewCleanup;
-  const available = cleanup === 'NO_RECORDS';
-  return { task: handle, executionHost: cfg.transport.expectedHost, collected: true, ...review, resultFingerprint: saved.result.fingerprint,
-    mirrorState: available ? 'HANDOFF_RECORDED' : cleanup === 'ACKNOWLEDGED' ? 'CLEANUP_ACKNOWLEDGED' : 'CLEANUP_UNKNOWN',
-    mirrorIsHistorical: true,
+  if (tail.collectionDispatch !== 'ACKNOWLEDGED') throw new RemoteReviewError('COLLECTION_UNKNOWN');
+  const query = resultQuery(state), saved = await (revision ? readControllerRevisionResult : readControllerInitialResult)(query, cfg);
+  if (tail.reviewHandoff === 'NOT_CLAIMED') { guard(); await (revision ? materializeControllerRevisionReview : materializeControllerInitialReview)(query, { ...cfg, guard }); }
+  else if (tail.reviewHandoff !== 'ACKNOWLEDGED') throw new RemoteReviewError('REVIEW_UNKNOWN');
+  const review = await (revision ? readControllerRevisionReview : readControllerInitialReview)(query, cfg);
+  const cleanup = attemptState(await openTask(handle, cfg)).reviewCleanup, available = cleanup === 'NO_RECORDS';
+  return { task: handle, ...(revision ? { attempt: saved.binding.attempt, nonce: saved.binding.nonce, changesRelativeTo: 'previous-result' } : {}),
+    executionHost: cfg.transport.expectedHost, collected: true, ...review, resultFingerprint: saved.result.fingerprint,
+    mirrorState: available ? 'HANDOFF_RECORDED' : cleanup === 'ACKNOWLEDGED' ? 'CLEANUP_ACKNOWLEDGED' : 'CLEANUP_UNKNOWN', mirrorIsHistorical: true,
     artifacts: saved.result.artifacts.filter(a => a !== null).map(a => ({ name: a.name, bytes: a.size, path: available ? join(review.mirror, 'artifact-' + a.name) : null })),
     sourceFiles: saved.result.source.baseline.length,
-    // Pure retained data/paths: mirror is intentionally not a Git worktree and
-    // must not be sent to worktree_panel_target or used as an execution workspace.
-    resultFile: join(cfg.controllerRoot, saved.binding.task, 'collect-result.json'),
+    resultFile: join(cfg.controllerRoot, saved.binding.task, revision ? 'revision-collect-result.json' : 'collect-result.json'),
     baseline: available ? join(review.mirror, 'baseline') : null, current: available ? join(review.mirror, 'current') : null,
-    reviewFile: available ? join(review.mirror, 'review.json') : null,
-    status: saved.result.status, statusIsHistorical: true, diffViewerAvailable: false, accepted: false, reviewRequired: true };
+    reviewFile: available ? join(review.mirror, 'review.json') : null, status: saved.result.status, statusIsHistorical: true,
+    diffViewerAvailable: false, accepted: false, reviewRequired: true };
 }
 export async function cleanupRemoteReview(handle, input, options, { guard = () => {} } = {}) {
   input = structuredClone(input);
-  const state = await openTask(handle, options), { cfg, query, seen, task } = state;
+  const state = await openTask(handle, options), { cfg, seen, task } = state, tail = attemptState(state), revision = !!seen.firstRevision;
   if (input.disposition === undefined && input.summary === undefined) {
     let remote = null;
-    if (seen.collectionDispatch === 'ACKNOWLEDGED') remote = (await requestRemoteReview(cfg.transport, cfg.executionContract, 'inspect-cleanup',
-      { task, expectedHost: cfg.transport.expectedHost, expectedNonce: seen.admissionNonce, expectedFingerprint: seen.initialResultFingerprint })).result;
+    if (tail.collectionDispatch === 'ACKNOWLEDGED') remote = (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-inspect-cleanup' : 'inspect-cleanup', {
+      task, expectedHost: cfg.transport.expectedHost, expectedNonce: tail.admissionNonce,
+      expectedFingerprint: revision ? tail.resultFingerprint : seen.initialResultFingerprint, ...(revision ? { attempt: seen.firstRevision.attempt } : {}) })).result;
     return { task: handle, controller: seen, remote, accepted: false, recovery: 'INSPECT_ONLY', archived: false };
   }
   if (!['used', 'discarded'].includes(input.disposition) || typeof input.summary !== 'string' || !input.summary.trim() || input.summary.length > 2000
-    || seen.collectionDispatch !== 'ACKNOWLEDGED' || seen.reviewHandoff !== 'ACKNOWLEDGED') throw new RemoteReviewError('INVALID_REQUEST');
-  const resultQuery = { ...query, expectedResultFingerprint: seen.initialResultFingerprint }, review = await readControllerInitialReview(resultQuery, cfg);
+    || tail.collectionDispatch !== 'ACKNOWLEDGED' || tail.reviewHandoff !== 'ACKNOWLEDGED') throw new RemoteReviewError('INVALID_REQUEST');
+  const query = resultQuery(state), review = await (revision ? readControllerRevisionReview : readControllerInitialReview)(query, cfg);
   let remote;
-  if (seen.remoteCleanupDispatch === 'NOT_CLAIMED') {
+  if (tail.remoteCleanupDispatch === 'NOT_CLAIMED') {
     const repo = join(cfg.executionContract.sourceRoot, task), expectedRemoved = [repo + '.worktrees', repo, join(cfg.executionContract.stateRoot, task)];
-    guard(); remote = await dispatchControllerInitialRemoteCleanup({ ...resultQuery, expectedRemoved, disposition: input.disposition, summary: input.summary }, { ...cfg, guard });
+    guard(); remote = await (revision ? dispatchControllerRevisionRemoteCleanup : dispatchControllerInitialRemoteCleanup)({ ...query, expectedRemoved,
+      disposition: input.disposition, summary: input.summary }, { ...cfg, guard });
   } else {
-    if (seen.remoteCleanupDispatch !== 'ACKNOWLEDGED') throw new RemoteReviewError('REMOTE_CLEANUP_UNKNOWN');
-    remote = (await readControllerInitialRemoteCleanup(resultQuery, cfg)).result;
+    if (tail.remoteCleanupDispatch !== 'ACKNOWLEDGED') throw new RemoteReviewError('REMOTE_CLEANUP_UNKNOWN');
+    remote = (await (revision ? readControllerRevisionRemoteCleanup : readControllerInitialRemoteCleanup)(query, cfg)).result;
     if (remote.disposition !== input.disposition || remote.summary !== input.summary) throw new RemoteReviewError('CLEANUP_REQUEST_CHANGED');
   }
-  let local = null;
-  if (seen.reviewCleanup !== 'ACKNOWLEDGED') {
-    guard(); local = await cleanupControllerInitialReview({ ...resultQuery, expectedIdentity: review.mirrorIdentity, disposition: input.disposition, summary: input.summary },
-      { ...cfg, guard, sessionFiles: input.sessionFiles ?? [] });
+  const localRemoved = [];
+  if (tail.reviewCleanup !== 'ACKNOWLEDGED') {
+    guard(); const local = await (revision ? cleanupControllerRevisionReview : cleanupControllerInitialReview)({ ...query,
+      expectedIdentity: review.mirrorIdentity, disposition: input.disposition, summary: input.summary }, { ...cfg, guard, sessionFiles: input.sessionFiles ?? [] });
+    localRemoved.push(local.removed);
   }
-  return { task: handle, executionHost: cfg.transport.expectedHost, remoteRemoved: remote.removed, localRemoved: local?.removed ?? null,
-    disposition: input.disposition, summary: input.summary, remoteCleanupDispatch: 'ACKNOWLEDGED', localCleanup: 'ACKNOWLEDGED',
-    remoteState: 'UNVERIFIED', accepted: false, archived: false, controllerEvidenceRetained: true };
+  // FIRST owns both attempts' remote roots, but each LOCAL mirror retains its
+  // own envelope/materialization guards. Never leave the older mirror implicit.
+  if (revision && seen.reviewCleanup !== 'ACKNOWLEDGED') {
+    const initialQuery = { ...state.query, expectedResultFingerprint: seen.initialResultFingerprint };
+    const initial = await readControllerInitialReview(initialQuery, cfg);
+    guard(); const local = await cleanupControllerInitialReview({ ...initialQuery, expectedIdentity: initial.mirrorIdentity,
+      disposition: input.disposition, summary: input.summary }, { ...cfg, guard, sessionFiles: input.sessionFiles ?? [] });
+    localRemoved.push(local.removed);
+  }
+  return { task: handle, executionHost: cfg.transport.expectedHost, remoteRemoved: remote.removed,
+    localRemoved: revision ? localRemoved : localRemoved[0] ?? null, disposition: input.disposition, summary: input.summary,
+    remoteCleanupDispatch: 'ACKNOWLEDGED', localCleanup: 'ACKNOWLEDGED', remoteState: 'UNVERIFIED', accepted: false, archived: false, controllerEvidenceRetained: true };
 }

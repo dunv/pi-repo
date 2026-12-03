@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, stat, symlink, link } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { observeInvalidTools, invalidToolFailure, INVALID_TOOL_ARTIFACT } from '../invalid-tools.mjs';
+import { observeInvalidTools, invalidToolFailure, INVALID_TOOL_ARTIFACT, INVALID_TOOL_ARTIFACT_LIMIT } from '../invalid-tools.mjs';
 
 function harness(onTrip = async () => {}) {
   const handlers = new Map();
@@ -80,7 +80,21 @@ test('runner evidence is allowlisted and malformed/unreadable markers fail close
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('real Pi CLI/worker: third invalid call aborts, ordinary edit errors do not count, partial work/logs survive', async () => {
+test('untrusted worker guard artifacts reject symlinks, hardlinks and oversized data without following targets', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'delegate-invalid-links-'));
+  try {
+    const target = join(root, 'target'), marker = join(root, INVALID_TOOL_ARTIFACT);
+    await writeFile(target, JSON.stringify({ schemaVersion: 1, reason: 'invalid-tool-limit', limit: 3, count: 3, tools: ['run', 'run', 'run'] }), { mode: 0o600 });
+    const original = await readFile(target);
+    await symlink(target, marker); assert.deepEqual(await invalidToolFailure(root), { failureReason: 'invalid-tool-evidence' });
+    assert.deepEqual(await readFile(target), original); await rm(marker);
+    await link(target, marker); assert.deepEqual(await invalidToolFailure(root), { failureReason: 'invalid-tool-evidence' }); await rm(marker);
+    await writeFile(marker, 'x'.repeat(INVALID_TOOL_ARTIFACT_LIMIT + 1), { mode: 0o600 });
+    assert.deepEqual(await invalidToolFailure(root), { failureReason: 'invalid-tool-evidence' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const protocol of [undefined, 3]) test(`real Pi CLI/worker ${protocol === 3 ? 'closed-output layout' : 'legacy layout'}: third invalid call stops, partial work/logs survive`, async () => {
   const sdk = process.env.PI_TEST_SDK ?? new URL('../../../node_modules/@earendil-works/pi-coding-agent/', import.meta.url).pathname;
   const root = await mkdtemp(join(tmpdir(), 'delegate-invalid-cli-'));
   let requests = 0;
@@ -115,7 +129,10 @@ test('real Pi CLI/worker: third invalid call aborts, ordinary edit errors do not
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     } } }));
     await writeFile(runtimePath, JSON.stringify({ git: '/fixture/git', node: process.execPath, pi: '/fixture/pi', flock: '/fixture/flock',
-      ssh: '/fixture/ssh', home, state, launcher: '/fixture/launcher', path: process.env.PATH }));
+      ssh: '/fixture/ssh', home, state, launcher: '/fixture/launcher', path: process.env.PATH,
+      ...(protocol === 3 ? { remoteExecutionProtocol: 3 } : {}) }));
+    const outputDirectory = protocol === 3 ? join(directory, 'worker-output') : directory;
+    if (protocol === 3) await mkdir(outputDirectory, { mode: 0o700 });
     await writeFile(join(directory, 'task.json'), JSON.stringify({ id, directory, worktree, checks: [] }), { mode: 0o600 });
     const child = spawn(process.execPath, [join(sdk, 'dist/cli.js'), '--offline', '--print', '--provider', 'fixture', '--model', 'fixture', '--thinking', 'off',
       '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-approve', '--no-mcp',
@@ -129,8 +146,9 @@ test('real Pi CLI/worker: third invalid call aborts, ordinary edit errors do not
     assert.equal(code, 1, stderr);
     assert.equal(requests, 5, stderr);
     assert.equal(await readFile(join(worktree, 'source.txt'), 'utf8'), 'retained\n');
-    const marker = join(directory, INVALID_TOOL_ARTIFACT);
-    assert.deepEqual(await invalidToolFailure(directory), { failureReason: 'invalid-tool-limit',
+    const marker = join(outputDirectory, INVALID_TOOL_ARTIFACT);
+    if (protocol === 3) await assert.rejects(readFile(join(directory, INVALID_TOOL_ARTIFACT)), { code: 'ENOENT' });
+    assert.deepEqual(await invalidToolFailure(outputDirectory), { failureReason: 'invalid-tool-limit',
       invalidTools: { limit: 3, count: 3, tools: ['run', 'run', 'run'] } });
     assert.equal((await stat(marker)).mode & 0o777, 0o600);
     assert.match(stderr, /Stopping worker: invalid-tool-limit/);
@@ -138,7 +156,7 @@ test('real Pi CLI/worker: third invalid call aborts, ordinary edit errors do not
     assert.doesNotMatch(stdout, /Unexpected continuation/);
     // Persistent sessions and telemetry remain present for caller review.
     assert.ok((await stat(join(directory, 'sessions'))).isDirectory());
-    assert.ok((await readFile(join(directory, 'metrics.jsonl'), 'utf8')).length);
+    assert.ok((await readFile(join(outputDirectory, 'metrics.jsonl'), 'utf8')).length);
   } finally {
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     await rm(root, { recursive: true, force: true });

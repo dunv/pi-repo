@@ -2,8 +2,11 @@
 
 The next source slice adds [INITIAL no-check writable execution](remote-initial-execution.md)
 behind a distinct payload protocol 2 and explicit runtime/policy approval. The
-protocol-1 source-review boundary below is unchanged; revisions/chaining and
-check-bearing transport remain unsupported. [Paperclip design notes](paperclip-design-notes.md)
+protocol-1 source-review boundary below is unchanged. A separately approved
+[payload protocol 3](remote-first-execution.md) now connects ONE FIRST no-check
+follow-up through tools/transport/operator/result/two-sided cleanup. It cannot
+upgrade retained tasks. Arbitrary chaining and check-bearing transport remain
+unsupported. [Paperclip design notes](paperclip-design-notes.md)
 record relevant concepts without adopting its orchestration stack or retry policy.
 
 Status: **INITIAL source-review now has complete opt-in source/tool/SSH wiring,

@@ -7,16 +7,18 @@ import { setupController } from './controller-fixture.mjs';
 import { remoteReviewConfiguration } from '../remote-review.mjs';
 import { digest } from '../core.mjs';
 
-export const reviewFixture = (fn, { protocol = 1, configureRuntime = () => {} } = {}) => resultFixture(async remote => {
-  if (protocol === 2) {
-    remote.runtime.remoteExecutionProtocol = 2;
+export const reviewFixture = (fn, { protocol = 1, configureRuntime = () => {}, prepareRuntime = async () => {} } = {}) => resultFixture(async remote => {
+  if (protocol >= 2) {
+    remote.runtime.remoteExecutionProtocol = protocol;
     remote.runtime.environmentPurposes = ['source-review', 'implementation'];
     remote.runtime.environments = Object.fromEntries(remote.runtime.environmentPurposes.map(id => [id, remote.runtime.environments[id]]));
     remote.runtime.profiles = {};
     await writeFile(remote.runtimePath, JSON.stringify(remote.runtime));
   }
+  if (protocol === 3) Object.assign(remote.runtime, { revisionProtocol: 1, remoteRevisionPreparationProtocol: 1, remoteRevisionAdmissionProtocol: 1 });
   configureRuntime(remote.runtime);
   await writeFile(remote.runtimePath, JSON.stringify(remote.runtime));
+  await prepareRuntime(remote);
   const local = await setupController({ ...remote, repo: remote.repo, runtime: { ...remote.options.runtime, home: remote.dir, path: process.env.PATH } });
   const expectedHost = remote.task.executionHost, ssh = join(remote.dir, 'fake-review-ssh.mjs'), records = join(remote.dir, 'wire.jsonl');
   const rowsPath = join(remote.dir, 'review-queue.json'), modePath = join(remote.dir, 'wire-mode');
@@ -43,11 +45,13 @@ if(mode==='wrong-host')reply.host.id='foreign';
 if(mode==='wrong-contract')reply.contract.policySha256='0'.repeat(64);
 if(mode==='wrong-request')reply.requestId='bad';
 if(mode==='wrong-request-hash')reply.requestHash='0'.repeat(64);
-if(mode==='wrong-protocol')reply.protocol=3;
+if(mode==='wrong-protocol')reply.protocol=99;
 if(mode==='bad-ro-capability')reply.result.environments[0].capabilities.source='writable-worktree';
 if(mode==='bad-checked-capability')reply.result.environments[1].capabilities.checks=true;
 if(mode==='bad-purpose')reply.result.environments[1].id='implementation-checked';
 if(mode==='bad-profiles')reply.result.environments[1].verificationProfiles=['injected'];
+if(mode==='bad-revision-limit')reply.result.revisionLimit=2;
+if(mode==='bad-revision-operations')reply.result.operations=reply.result.operations.filter(op=>op!=='revision-collect');
 if(mode==='invalid-json'){console.log('PRIVATE_INVALID_RESPONSE');process.exit(0);}
 if(mode==='oversize'){await new Promise(resolve=>process.stdout.write('PRIVATE'.repeat(180000),resolve));process.exit(0);}
 console.log(JSON.stringify(reply));
@@ -63,11 +67,11 @@ console.log(JSON.stringify(reply));
   const owner = { session: local.input.owner.session, name: 'remote review fixture', file: '/never-transferred/session.jsonl' };
   await fn({ ...remote, local, options, config, configPath, input, owner, records, rowsPath, modePath,
     frames: async () => { try { return (await readFile(records, 'utf8')).trim().split('\n').map(line => JSON.parse(line)); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } },
-    finish: async (handle, phase = 'EXITED') => {
+    finish: async (handle, phase = 'EXITED', attempt) => {
       const task = handle.slice('remote-review:'.length), rows = JSON.parse(await readFile(rowsPath));
-      const row = rows.find(row => row.references.includes(task)); row.phase = phase; if (phase === 'EXITED') row.exitCode = 0;
+      const row = rows.filter(row => row.references.includes(task)).at(attempt ? -1 : 0); row.phase = phase; if (phase === 'EXITED') row.exitCode = 0;
       await writeFile(rowsPath, JSON.stringify(rows));
-      await writeFile(join(remote.runtime.state, task, 'report.md'), 'UNTRUSTED fixture report; no model executed.', { mode: 0o600 });
+      await writeFile(join(remote.runtime.state, task, ...(attempt ? ['revisions', attempt] : []), 'report.md'), 'UNTRUSTED fixture report; no model executed.', { mode: 0o600 });
       await writeFile(join(remote.dir, 'job-' + row.id + '.log'), 'UNTRUSTED log bytes', { mode: 0o600 });
     } });
 });

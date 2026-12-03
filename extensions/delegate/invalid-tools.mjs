@@ -1,8 +1,10 @@
-import { readFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { join } from 'node:path';
 
 export const INVALID_TOOL_LIMIT = 3;
 export const INVALID_TOOL_ARTIFACT = 'invalid-tools.json';
+export const INVALID_TOOL_ARTIFACT_LIMIT = 64 * 1024;
 const safeName = name => typeof name === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(name) ? name : '[invalid tool name]';
 
 // Per worker process/attempt, cumulative rather than consecutive. Only finalized
@@ -41,8 +43,18 @@ export function observeInvalidTools(pi, onTrip) {
 // exit zero. Never echo malformed evidence or treat unreadable evidence as clear.
 export async function invalidToolFailure(directory) {
   let record;
-  try { record = JSON.parse(await readFile(join(directory, INVALID_TOOL_ARTIFACT), 'utf8')); }
-  catch (error) {
+  try {
+    const file = await open(join(directory, INVALID_TOOL_ARTIFACT), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const before = await file.stat({ bigint: true });
+      if (!before.isFile() || before.nlink !== 1n || before.uid !== BigInt(process.getuid()) || before.mode & 0o022n
+        || before.size > BigInt(INVALID_TOOL_ARTIFACT_LIMIT)) throw new Error('Unsafe worker guard artifact');
+      const buffer = Buffer.alloc(Number(before.size) + 1), { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      const after = await file.stat({ bigint: true });
+      if (bytesRead !== Number(before.size) || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error('Worker guard artifact changed');
+      record = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
+    } finally { await file.close(); }
+  } catch (error) {
     if (error.code === 'ENOENT') return undefined;
     return { failureReason: 'invalid-tool-evidence' };
   }

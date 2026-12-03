@@ -79,6 +79,28 @@ test('native tools discover and complete explicitly approved protocol 2 writable
   } finally { h.close(); }
 }, { protocol: 2 }));
 
+test('native FIRST-revision tools keep a named main session and complete both independently guarded mirrors', () => reviewFixture(async f => {
+  f.owner.session = 'tb-first-revision-explain';
+  const h = await host(f);
+  try {
+    const discovery = await h.invoke('delegate_environments', { executionHost: f.input.executionHost });
+    assert.equal(discovery.revisions, true); assert.equal(discovery.revisionLimit, 1); assert.equal(discovery.checks, false);
+    const initial = await h.invoke('delegate_task', { ...f.input, environment: 'implementation' });
+    await f.finish(initial.task);
+    const first = await h.invoke('delegate_review', { task: initial.task });
+    const next = await h.invoke('delegate_revise', { task: initial.task, expectedNonce: initial.nonce, expectedFingerprint: first.resultFingerprint,
+      brief: 'Explicit native FIRST follow-up', model: f.input.model, thinking: f.input.thinking });
+    assert.equal(next.task, initial.task); assert.ok(next.attempt); assert.notEqual(next.nonce, initial.nonce);
+    assert.ok(h.entries.some(e => e.type === 'pi.delegate.remote-revision.v1' && e.data.attempt === next.attempt));
+    await f.finish(next.task, 'EXITED', next.attempt);
+    const review = await h.invoke('delegate_review', { task: next.task });
+    assert.equal(review.attempt, next.attempt); assert.equal(review.changesRelativeTo, 'previous-result');
+    const cleanup = await h.invoke('delegate_cleanup', { task: next.task, disposition: 'discarded', summary: 'Reviewed both native fixture attempts.' });
+    assert.equal(cleanup.remoteCleanupDispatch, 'ACKNOWLEDGED'); assert.equal(cleanup.localRemoved.length, 2);
+    assert.equal(h.sessionManager.getSessionId(), f.owner.session);
+  } finally { h.close(); }
+}, { protocol: 3 }));
+
 test('remote tool selection without approval/configuration refuses before source export and never falls back to local jobs', () => reviewFixture(async f => {
   const h = await host(f);
   try {

@@ -545,6 +545,15 @@ export async function readControllerInitialResult(input, options) {
       originIdentity: state.ready.intent.originIdentity, remoteState: 'UNVERIFIED', accepted: false, reviewRequired: true };
   }));
 }
+export async function readControllerInitialPlan(input, options) {
+  const req = resultInput(input);
+  return withContext(options, ctx => withTaskLock(ctx.lockRuntime, req.task, true, async () => {
+    const state = await resultContext(ctx, req);
+    if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedResultFingerprint) fail();
+    await rootMatches(ctx); await originMatches(ctx, state.ready.intent.originIdentity);
+    return { environment: state.ready.intent.plan.environment };
+  }));
+}
 // Historical retained handoff, NOT current mirror existence or cleanup authority.
 export async function readControllerInitialReview(input, options) {
   const req = resultInput(input);
@@ -881,6 +890,17 @@ export async function readControllerRevisionResult(input, options) {
       previous: initialCollection.result, originIdentity: ready.intent.originIdentity, remoteState: 'UNVERIFIED', accepted: false, reviewRequired: true };
   }));
 }
+// Retained historical metadata only: never probe/recreate a cleaned mirror.
+export async function readControllerRevisionReview(input, options) {
+  const req = revisionResultInput(input);
+  return withContext(options, ctx => withTaskLock(ctx.lockRuntime, req.task, true, async () => {
+    const state = await revisionResultContext(ctx, req);
+    if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedRevisionResultFingerprint || !state.review.complete) fail();
+    await rootMatches(ctx); await originMatches(ctx, state.initial.ready.intent.originIdentity);
+    return { mirror: state.review.reply.mirror, mirrorIdentity: state.review.reply.identity, sourceState: state.review.reply.sourceState,
+      resultFingerprint: state.collection.result.fingerprint, remoteState: 'UNVERIFIED', accepted: false };
+  }));
+}
 export async function materializeControllerRevisionReview(input, options) {
   const req = revisionResultInput(input), guard = options?.guard;
   return withContext(options, ctx => withAdmissionLock(ctx.lockRuntime, release => withTaskLock(ctx.lockRuntime, req.task, false, async () => {
@@ -1097,6 +1117,15 @@ export async function readControllerInitialRemoteCleanup(input, options) {
     const state = await resultContext(ctx, req), records = await remoteCleanupRecords(ctx, state.claim, true, state.collection, state.review, false);
     if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedResultFingerprint || !records.complete) fail();
     await rootMatches(ctx); await originMatches(ctx, state.ready.intent.originIdentity);
+    return { result: records.reply.response.result, dispatch: 'ACKNOWLEDGED', remoteState: 'UNVERIFIED', accepted: false };
+  }));
+}
+export async function readControllerRevisionRemoteCleanup(input, options) {
+  const req = revisionResultInput(input);
+  return withContext(options, ctx => withTaskLock(ctx.lockRuntime, req.task, true, async () => {
+    const state = await revisionResultContext(ctx, req), records = await remoteCleanupRecords(ctx, state.initial.claim, true, state.collection, state.review, true);
+    if (!state.collection.complete || state.collection.result.fingerprint !== req.expectedRevisionResultFingerprint || !records.complete) fail();
+    await rootMatches(ctx); await originMatches(ctx, state.initial.ready.intent.originIdentity);
     return { result: records.reply.response.result, dispatch: 'ACKNOWLEDGED', remoteState: 'UNVERIFIED', accepted: false };
   }));
 }

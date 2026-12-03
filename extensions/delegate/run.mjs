@@ -11,7 +11,7 @@ import { withTaskLock } from './lock.mjs';
 import { invalidToolFailure } from './invalid-tools.mjs';
 import { assertExecutionHost } from './execution-host.mjs';
 import { assertAdmissionLaunch } from './admission-records.mjs';
-import { runtimeFrom, json, save, saveWorkerLaunch, assertWorktree, runToFiles, envFor, snapshot, attemptDirectory, workerBackend, initiatorLabel } from './core.mjs';
+import { runtimeFrom, json, save, saveWorkerLaunch, assertWorktree, runToFiles, envFor, snapshot, attemptDirectory, workerOutputDirectory, workerBackend, initiatorLabel } from './core.mjs';
 
 const log = text => console.log(timestampLine(text));
 
@@ -61,7 +61,7 @@ async function runWorker(runtimePath, id, attempt) {
     cwd: task.worktree, env: { ...envFor({ ...runtime, path: environmentPath(task, runtime) }), PI_DELEGATE_RUNTIME: runtimePath, PI_DELEGATE_TASK: id,
       ...(attempt === undefined ? {} : { PI_DELEGATE_ATTEMPT: attempt }) },
   }, join(directory, 'report.md'), join(directory, 'worker.log'), true, undefined, true);
-  const failure = backend === 'pi' ? await invalidToolFailure(directory) : undefined;
+  const failure = backend === 'pi' ? await invalidToolFailure(workerOutputDirectory(task, runtime, attempt)) : undefined;
   const outcome = failure ? { ...result, workerCode: result.code, code: result.code || 1, ...failure } : result;
   let fingerprint, integrityError;
   try {

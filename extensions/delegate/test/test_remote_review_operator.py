@@ -206,6 +206,90 @@ class OperatorTests(unittest.TestCase):
             self.assertNotIn('private.invalid', (view / 'config').read_text()); self.assertNotIn('MUST_NOT_EXECUTE', (view / 'config').read_text())
             self.assertEqual((view / 'info/attributes').read_text(), '* -text -filter -ident -working-tree-encoding\n')
             self.assertNotEqual(subprocess.run([tool, '--git-dir=' + str(view), 'cat-file', '-e', parent], capture_output=True).returncode, 0)
+            (repo / 'source.txt').write_bytes(b'later\\r\\n'); git('add', '.'); git('commit', '-qm', 'later')
+            later = git('rev-parse', 'HEAD').stdout.strip()
+            revision_stage = root / 'revision-stage'; revision_stage.mkdir(mode=0o700)
+            operator.private_git(settings, task, revision_stage, revision=True)
+            revision_view = revision_stage / 'git'
+            for selected in [head, later]:
+                self.assertEqual(subprocess.run([tool, '--git-dir=' + str(revision_view), 'cat-file', '-e', selected], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run([tool, '--git-dir=' + str(revision_view), 'cat-file', '-e', parent], capture_output=True).returncode, 0)
+            self.assertNotIn('private.invalid', (revision_view / 'config').read_text())
+
+
+@contextlib.contextmanager
+def first_fixture():
+    with fixture() as values:
+        root, directory, runtime_path, runtime, task, settings, argv = values
+        approve_no_check(runtime_path, runtime, task, directory)
+        attempt = '87654321-4321-4321-4321-cba987654321'
+        nonces = ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222',
+                  '33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444']
+        policy_path = root / 'policy.json'; policy = json.loads(policy_path.read_text())
+        policy['operator'] = 'nixos-remote-first-revision-v3'; write(policy_path, policy)
+        for entry in runtime['environments'].values(): entry['policy']['sha256'] = hashlib.sha256(policy_path.read_bytes()).hexdigest()
+        runtime.update(remoteExecutionProtocol=3, revisionProtocol=1, remoteRevisionPreparationProtocol=1, remoteRevisionAdmissionProtocol=1,
+                       path=runtime['environments']['implementation']['path'])
+        write(runtime_path, runtime)
+        task['execution'] = {'interfaceVersion': 2, 'id': 'implementation', **runtime['environments']['implementation']}
+        task['nonce'] = nonces[1]; write(directory / 'task.json', task)
+        revisions = directory / 'revisions'; revisions.mkdir(mode=0o700)
+        current = revisions / attempt; current.mkdir(mode=0o700)
+        for name in operator.REVISION_CONTROLS: write(current / name, {})
+        plan = {'task': task['id'], 'attempt': attempt, 'backend': 'pi', 'model': task['model'], 'thinking': task['thinking']}
+        write(current / 'attempt.json', plan)
+        args = ['--print', '@' + str(current / 'brief.md')]
+        write(current / 'worker-launch.json', {'task': task['id'], 'attempt': attempt, 'backend': 'pi', 'model': plan['model'],
+              'thinking': plan['thinking'], 'command': settings['pi'], 'args': args})
+        locks = pathlib.Path(runtime['state']) / '.locks'; locks.mkdir(mode=0o700)
+        claims = locks / ('revisions-' + task['id']); claims.mkdir(mode=0o700)
+        files = [locks / ('prepare-' + task['id'] + '.json'), claims / (attempt + '.json'),
+                 locks / ('revision-admission-' + attempt + '.json'), locks / ('revision-attempt-' + attempt),
+                 *[locks / ('nonce-' + nonce) for nonce in nonces]]
+        for path in files: write(path, {})
+        evidence = {'version': 1, 'task': task['id'], 'attempt': attempt, 'nonce': nonces[3],
+                    'plan': {k: plan[k] for k in ('backend', 'model', 'thinking')}, 'controlFiles': list(map(str, files))}
+        yield (*values, current, evidence, ['2', 'worker', str(runtime_path), task['id'], attempt, '-', settings['pi'], *args])
+
+
+class FirstRevisionOperatorTests(unittest.TestCase):
+    def test_exact_attempt_mounts_and_private_evidence_view(self):
+        with first_fixture() as (*_, current, evidence, argv):
+            task = json.loads((current.parent.parent / 'task.json').read_text())
+            def private_git(_settings, _task, stage, revision=False):
+                self.assertTrue(revision)
+                pointer = stage / 'git-pointer'; pointer.write_text('fixture'); return pointer
+            with mock.patch.object(operator.subprocess, 'run') as run, mock.patch.object(operator, 'private_git', side_effect=private_git):
+                run.return_value.stdout = json.dumps(evidence); run.return_value.returncode = 0
+                self.assertEqual(operator.main(argv), 0)
+                self.assertEqual(run.call_count, 2)  # trusted helper + one worker, no model/retry
+                bubble = run.call_args.args[0]; triples = [bubble[i:i+3] for i in range(len(bubble))]
+                self.assertIn(['--ro-bind', task['directory'], task['directory']], triples)
+                self.assertIn(['--ro-bind', str(current), str(current)], triples)
+                for name in ['sessions', 'worker-output']:
+                    path = str(current / name); self.assertIn(['--bind', path, path], triples)
+                self.assertIn(['--bind', task['worktree'], task['worktree']], triples)
+                self.assertIn(['--setenv', 'PI_DELEGATE_ATTEMPT', current.name], triples)
+                for name in operator.REVISION_CONTROLS:
+                    path = str(current / name); self.assertIn(['--ro-bind', path, path], triples)
+                for path in evidence['controlFiles']: self.assertIn(['--ro-bind', path, path], triples)
+                self.assertNotIn('SSH_AUTH_SOCK', bubble); self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', bubble)
+                self.assertIn(['--ro-bind', str(current / 'sandbox'), str(current / 'sandbox')], triples)
+
+    def test_wrong_role_evidence_and_helper_failure_never_exec_worker(self):
+        for mutation in ['task', 'attempt', 'nonce', 'route', 'foreign-file', 'helper-error']:
+            with first_fixture() as (*_, current, evidence, argv):
+                if mutation in ['task', 'attempt']: evidence[mutation] = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                if mutation == 'nonce': evidence['nonce'] = 'not-a-uuid'
+                if mutation == 'route': evidence['plan']['model'] = 'unapproved/model'
+                if mutation == 'foreign-file':
+                    foreign = current.parent.parent / 'task.json'; evidence['controlFiles'][0] = str(foreign)
+                with mock.patch.object(operator.subprocess, 'run') as run:
+                    run.return_value.stdout = json.dumps(evidence)
+                    if mutation == 'helper-error': run.side_effect = subprocess.CalledProcessError(77, ['trusted-helper'])
+                    with self.assertRaises((RuntimeError, ValueError, subprocess.CalledProcessError)): operator.main(argv)
+                    self.assertEqual(run.call_count, 1)
+                    self.assertFalse((current / 'sandbox').exists())
 
 
 class NamespaceTests(unittest.TestCase):

@@ -1,5 +1,10 @@
 # First remote follow-up admission (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now supplies FIRST tool/transport/operator integration around this unchanged
+internal admission contract. No source API alone installs/approves a runtime;
+second revisions/chaining and checks remain unsupported.
+
 **Source-only; NOT an available remote execution workflow.** This slice adds
 one-shot admission and worker authorization for the FIRST candidate prepared by
 [remote revision preparation](remote-revision.md). No tool/SSH operation, installed

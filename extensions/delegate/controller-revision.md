@@ -1,5 +1,10 @@
 # Controller FIRST-revision intent and preparation handoff (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now connects these existing callbacks to authenticated fixed SSH and native
+FIRST tools. It preserves their one-candidate/no-replay contract, not arbitrary
+chaining. The internal APIs alone still install/approve no runtime.
+
 **Source-only; no installed transport, delegate tool, revision worker or endpoint.**
 `controller-intent.mjs` now persists ONE first-revision candidate and a separately
 fenced preparation handoff to the existing [host preparation API](remote-revision.md).

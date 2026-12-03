@@ -1,5 +1,10 @@
 # First remote revision cleanup (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now exposes FIRST inspection/one-shot cleanup and independently guarded cleanup
+of both local mirrors. The older read-only host protocol 3 remains unchanged.
+Internal subset continuation is still not exposed by controller transport.
+
 **Source-only; NOT an installed remote execution workflow.** The dedicated
 `cleanupRemoteRevisionWorkspace` / `inspectRemoteRevisionCleanup` APIs now handle
 one fully prepared/admitted INITIAL task plus its fully prepared/admitted FIRST

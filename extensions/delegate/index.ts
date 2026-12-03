@@ -9,7 +9,7 @@ import { configuration } from "../pueue/backend.ts";
 import { literal, toolPresentation } from "../pueue/tool-presentation.ts";
 import { ENTRY, prepare, prepareRevision, attemptDirectory, runtimeFrom, save, writeTask } from "./core.mjs";
 import { listWorkspaces, collectWorkspace } from "./lifecycle.mjs";
-import { remoteReviewConfiguration, describeRemoteReview, submitRemoteReview, inspectRemoteReview, reviewRemoteReview, cleanupRemoteReview, isRemoteReview } from "./remote-review.mjs";
+import { remoteReviewConfiguration, describeRemoteReview, submitRemoteReview, inspectRemoteReview, reviewRemoteReview, cleanupRemoteReview, reviseRemoteReview, isRemoteReview } from "./remote-review.mjs";
 import { withTaskLock } from "./lock.mjs";
 import { currentExecutionHost } from "./execution-host.mjs";
 import { loadWorkspace, assertWorkspaceIdle, inspectWorkspace, cleanupWorkspace, configuredObserver } from "./workspace.mjs";
@@ -131,7 +131,7 @@ export default function (pi: ExtensionAPI) {
         return response({ interfaceVersion: 2, executionHost: remote.executionHost, environments: remote.environments.map((entry: any) => ({ id: entry.id, interfaceVersion: 2,
           capabilities: entry.capabilities, isolation: entry.isolation, verificationProfiles: entry.verificationProfiles, launcher: null, path: null,
           routes: { pi: entry.models.filter((m: any) => m.backend === "pi").map((m: any) => m.model), claude: entry.models.filter((m: any) => m.backend === "claude").map((m: any) => m.model) } })),
-          readinessVerified: false, checks: false, revisions: false });
+          readinessVerified: false, checks: false, revisions: remote.revisions, ...(remote.revisions ? { revisionLimit: remote.revisionLimit } : {}) });
       }
       const entries = environments(config);
       if (!entries) throw new Error("Activate a supported environment contract runtime; no fallback");
@@ -162,14 +162,16 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_revise", label: "Continue delegate work", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["pueue_submit"],
-    description: "Explicitly start a fresh follow-up in an idle disposable workspace, including an orphan. No custody/adoption/resume protocol. Use the latest nonce and fingerprint from review, exact model/thinking and a self-contained brief. Reuses the worktree, build directory, frozen environment and checks. Current jobs/scopes must be idle. Failed work is not automatically retried. Main agent reviews the new result and cleans up after handoff.",
+    description: "Explicitly start a fresh follow-up in an idle disposable workspace, including an orphan. No custody/adoption/resume protocol. Use the latest nonce and fingerprint from review, exact model/thinking and a self-contained brief. Reuses the worktree, build directory, frozen environment and checks. Current jobs/scopes must be idle. Failed work is not automatically retried. Remote handles support only an advertised FIRST no-check follow-up (revisionLimit=1), not arbitrary chaining or local fallback. Main agent reviews the new result and cleans up after handoff.",
     parameters: Type.Object({ task: Type.String(), expectedNonce: Type.String({ minLength: 1 }), expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
       brief: Type.String({ minLength: 1, maxLength: 32000 }), backend: backendSchema, model: Type.String(), thinking: thinkingSchema }),
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold("Subagent · follow-up")) + `\n${args.model} · requested thinking: ${args.thinking}`, 0, 0); },
     renderResult(result, { expanded, isPartial }, theme) { return renderSubmission(result, expanded, isPartial, theme); },
     async execute(_id, input, signal, _update, ctx) {
-      if (isRemoteReview(input.task)) throw new Error("Remote source-review revisions are not supported by this milestone; retain the same host/workspace, no local fallback");
       const start = epoch, config = await runtime();
+      if (isRemoteReview(input.task)) return response(await reviseRemoteReview(input, await remoteConfig(config), {
+        guard: () => guard(start, signal), onIntent: (entry: any) => { guard(start, signal); pi.appendEntry("pi.delegate.remote-revision.v1", entry); },
+      }));
       if (![1, 2].includes(config.environmentProtocol)) throw new Error("Activate a supported environment contract runtime; no fallback");
       return withTaskLock(config, input.task, false, async () => {
         const task = await loadWorkspace(config, input.task);

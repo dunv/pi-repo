@@ -220,8 +220,10 @@ Checks, edits, remote revisions and reconciliation are not exposed by that proto
 A separately approved [payload protocol 2](remote-initial-execution.md) adds INITIAL
 writable no-check implementation using the same lifecycle tools. Existing
 source-review approvals remain read-only; protocol 2 needs its own runtime/policy
-and compatible deployment/live verification. Revisions/chaining and checks are
-still unsupported. [Paperclip design notes](paperclip-design-notes.md) describe
+and compatible deployment/live verification. A separately approved [payload protocol 3](remote-first-execution.md) adds ONE
+FIRST same-host no-check follow-up with explicit revisionLimit=1. It reuses the
+existing host guards and independently accounts for both local mirrors. Arbitrary
+chaining and checked execution remain unsupported. [Paperclip design notes](paperclip-design-notes.md) describe
 relevant identity/evidence/observability concepts, not a runtime dependency.
 A separate source-only
 [read-only host protocol pilot](host-protocol.md) version 3 implements

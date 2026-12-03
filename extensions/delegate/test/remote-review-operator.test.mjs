@@ -23,7 +23,7 @@ test('v2 source-review purpose narrowing needs no fake checked approval and cann
 
 test('dedicated remote review sandbox has no-auth, raw private Git and strict context controls', () => {
   const path = fileURLToPath(new URL('./test_remote_review_operator.py', import.meta.url));
-  const result = execFileSync('python3', ['-B', path, 'OperatorTests'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 1024 * 1024 });
+  const result = execFileSync('python3', ['-B', path, 'OperatorTests', 'FirstRevisionOperatorTests'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 1024 * 1024 });
   assert.ok(!result.includes('FAILED'));
 });
 

@@ -1,5 +1,11 @@
 # Controller remote cleanup dispatch (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now adds FIRST cleanup dispatch alongside INITIAL. The historical accessor
+`readControllerRevisionRemoteCleanup` requires the full retained candidate/result/
+review/cleanup chain and returns only an acknowledged reply. It never resends,
+repairs a marker or derives success from missing scratch.
+
 The separate [INITIAL source-review vertical adapter](remote-source-review.md)
 now supplies an authenticated fixed-command SSH callback and opt-in tool workflow
 for the INITIAL operation. It retains this one-shot contract, does not expose

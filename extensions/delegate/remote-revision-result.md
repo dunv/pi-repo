@@ -1,5 +1,10 @@
 # First remote revision results (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now carries these FIRST results through fixed SSH/native tools while retaining
+this independent predecessor binding. The source-only boundaries below describe
+the internal API slice; they do not imply deployment or arbitrary chaining.
+
 **Source-only; NOT an available remote execution workflow.** This slice adds
 `exportRemoteRevisionResult` and version-2 result receiver/local-mirror support
 for the FIRST completely prepared/admitted revision. No tool/SSH operation,

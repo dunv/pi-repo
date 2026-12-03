@@ -243,6 +243,12 @@ export function attemptDirectory(task, attempt) {
   if (typeof attempt !== 'string' || !/^[a-f0-9-]{36}$/.test(attempt)) throw new Error('Full revision UUID required');
   return join(task.directory, 'revisions', attempt);
 }
+// Payload-3 workers cannot write their control-directory root, including absent
+// completion markers. Only this purpose-specific child holds worker artifacts.
+export function workerOutputDirectory(task, runtime, attempt) {
+  const directory = attemptDirectory(task, attempt);
+  return runtime.remoteExecutionProtocol === 3 ? join(directory, 'worker-output') : directory;
+}
 export async function prepareRevision(task, input, runtime) {
   await assertExecutionHost(task, runtime);
   if (task.remoteAdmission !== undefined || task.remotePreparation !== undefined) throw new Error('Admission-managed/prepared tasks require a future remote revision API; no local fallback');

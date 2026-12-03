@@ -1,5 +1,10 @@
 # Controller FIRST-revision admission handoff (internal)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now supplies authenticated FIRST dispatch around this unchanged one-shot handoff.
+No acknowledgement repair, second candidate, provider fallback or deployment is
+introduced by that adapter.
+
 **Source-only; no installed transport, tool or remote worker execution feature.**
 `dispatchControllerRevisionAdmission` extends the [FIRST-revision local intent and
 preparation handoff](controller-revision.md) with ONE separately fenced admission

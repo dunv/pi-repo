@@ -1,5 +1,10 @@
 # First remote follow-up preparation (internal, no submission)
 
+The separately approved [payload-3 vertical workflow](remote-first-execution.md)
+now connects this internal FIRST lifecycle through authenticated tools/transport
+and dedicated operator views. This API alone still submits nothing; broader
+chaining, checks and live deployment remain outside this contract.
+
 **This is NOT working same-host revision execution.** `remote-revision.mjs` adds
 one fenced first-follow-up preparation and its evidence inspector. It never calls
 a model, Pueue add/enqueue/group operations, SSH, systemd, authentication setup or
