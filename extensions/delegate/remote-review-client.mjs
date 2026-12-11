@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './core.mjs';
 import { sshInvocation } from './host-client.mjs';
 import { HOST_PROTOCOL, keys, sameHost, isUUID, validateAdmissionStatus, validateRevisionAdmissionStatus, validateLogSlice } from './host-protocol.mjs';
-import { REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL, REMOTE_REVISION_PROTOCOL, REVIEW_OPERATIONS, operationsFor, contract, RemoteReviewError,
+import { REMOTE_REVIEW_PROTOCOL, REMOTE_EXECUTION_PROTOCOL, REMOTE_REVISION_PROTOCOL, REMOTE_CHECKED_PROTOCOL, REVIEW_OPERATIONS, operationsFor, contract, RemoteReviewError,
   validateReviewRequest, validateReviewResponse, responseLimit, hash } from './remote-review-protocol.mjs';
+import { validRemoteChecks } from './remote-checked-inspection.mjs';
 
 export function remoteReviewInvocation(config, request) {
   validateReviewRequest(request);
@@ -16,7 +17,20 @@ export function remoteReviewInvocation(config, request) {
   if (!config.expectedHost) throw new RemoteReviewError('HOST_MISMATCH');
   return { command: plan.command, args: plan.args, env: plan.env, stdin: JSON.stringify(request) + '\n', request };
 }
-function description(value, protocol = REMOTE_REVIEW_PROTOCOL) {
+function description(value, protocol = REMOTE_REVIEW_PROTOCOL, approvedContract) {
+  if (protocol === REMOTE_CHECKED_PROTOCOL) {
+    if (!keys(value, ['operations', 'interfaceVersion', 'environments', 'checks', 'revisions', 'readinessVerified', 'revisionLimit'])
+      || JSON.stringify(value.operations) !== JSON.stringify(operationsFor(protocol)) || value.interfaceVersion !== 2 || value.checks !== true
+      || value.revisions !== true || value.revisionLimit !== 1 || value.readinessVerified !== false || !Array.isArray(value.environments) || value.environments.length !== 1) throw new RemoteReviewError('INVALID_RESPONSE');
+    const e = value.environments[0], profiles = contract(approvedContract).checked.profiles;
+    if (!keys(e, ['id','capabilities','isolation','models','verificationProfiles','verificationPlans']) || e.id !== 'implementation-checked'
+      || !keys(e.capabilities, ['source','checks']) || e.capabilities.source !== 'writable-worktree' || e.capabilities.checks !== true
+      || JSON.stringify(e.verificationProfiles) !== JSON.stringify(profiles.map(p => p.id))
+      || JSON.stringify(e.verificationPlans) !== JSON.stringify(profiles.map(p => ({ profile: p.id, checks: p.checks })))) throw new RemoteReviewError('INVALID_RESPONSE');
+    description({ operations: REVIEW_OPERATIONS, environment: 'source-review', interfaceVersion: 2, capabilities: { source: 'read-only', checks: false },
+      isolation: e.isolation, models: e.models, checks: false, revisions: false, readinessVerified: false });
+    return value;
+  }
   if (protocol >= REMOTE_EXECUTION_PROTOCOL) {
     const revisions = protocol === REMOTE_REVISION_PROTOCOL;
     if (!keys(value, ['operations', 'interfaceVersion', 'environments', 'checks', 'revisions', 'readinessVerified', ...(revisions ? ['revisionLimit'] : [])])
@@ -53,7 +67,7 @@ function description(value, protocol = REMOTE_REVIEW_PROTOCOL) {
 export async function requestRemoteReview(config, approvedContract, operation, payload) {
   const request = validateReviewRequest({ protocol: contract(approvedContract).protocol, requestId: randomUUID(), operation, expectedHost: config.expectedHost,
     contract: contract(approvedContract), requestHash: digest(JSON.stringify(payload)), payload: structuredClone(payload) });
-  const plan = remoteReviewInvocation(config, request), limit = responseLimit(operation);
+  const plan = remoteReviewInvocation(config, request), limit = responseLimit(operation, approvedContract.protocol);
   const text = await new Promise((resolve, reject) => {
     const child = execFile(plan.command, plan.args, { env: plan.env, maxBuffer: limit + 1, encoding: 'utf8' }, (error, stdout) => {
       if (error || Buffer.byteLength(stdout) > limit) reject(new RemoteReviewError()); else resolve(stdout);
@@ -62,7 +76,7 @@ export async function requestRemoteReview(config, approvedContract, operation, p
   });
   let value;
   try { value = validateReviewResponse(JSON.parse(text), request).result; } catch { throw new RemoteReviewError('INVALID_RESPONSE'); }
-  if (operation === 'describe') description(value, approvedContract.protocol);
+  if (operation === 'describe') description(value, approvedContract.protocol, approvedContract);
   if (operation === 'preparation-status') {
     const ready = value.recordStage === 'PREPARATION_RECORDED';
     if (!keys(value, ['task', 'nonce', 'executionHost', 'recordStage', 'preparation', 'nonceReserved', 'runtimeMatches', 'accepted', 'recovery',
@@ -86,10 +100,10 @@ export async function requestRemoteReview(config, approvedContract, operation, p
   }
   if (operation === 'inspect-cleanup' || operation === 'revision-inspect-cleanup') {
     const revision = operation === 'revision-inspect-cleanup';
-    const planned = ['PLANNED', 'CLOSING'].includes(value.cleanup);
-    if (!keys(value, ['task', ...(revision ? ['attempt'] : []), 'cleanup', 'pathsPresent', 'accepted', 'recovery', 'historicalCompletion', ...(planned ? ['closingSealed', 'fingerprint'] : [])])
+    const planned = ['PLANNED', 'CLOSING'].includes(value.cleanup), checked = approvedContract.protocol === REMOTE_CHECKED_PROTOCOL;
+    if (!keys(value, ['task', ...(revision ? ['attempt'] : []), 'cleanup', ...(!checked || !planned ? ['pathsPresent'] : []), 'accepted', 'recovery', 'historicalCompletion', ...(planned ? ['closingSealed', 'fingerprint'] : [])])
       || value.task !== payload.task || revision && value.attempt !== payload.attempt || !['NO_PLAN', 'PLANNED', 'CLOSING'].includes(value.cleanup)
-      || !keys(value.pathsPresent, ['worktrees', 'repo', 'scratch']) || Object.values(value.pathsPresent).some(v => typeof v !== 'boolean')
+      || (!checked || !planned) && (!keys(value.pathsPresent, ['worktrees', 'repo', 'scratch']) || Object.values(value.pathsPresent).some(v => typeof v !== 'boolean'))
       || value.accepted !== false || value.historicalCompletion !== false || value.recovery !== (planned ? 'EXPLICIT_CLEANUP_ONLY' : 'INSPECT_ONLY')
       || planned && (typeof value.closingSealed !== 'boolean' || !hash(value.fingerprint))) throw new RemoteReviewError('INVALID_RESPONSE');
   }
@@ -98,6 +112,7 @@ export async function requestRemoteReview(config, approvedContract, operation, p
   if (['log', 'revision-log'].includes(operation) && (!keys(value, ['status', 'log'])
     || !(operation === 'revision-log' ? validateRevisionAdmissionStatus : validateAdmissionStatus)(value.status, payload)
     || !value.status.receiptVerified || !validateLogSlice(value.log, payload))) throw new RemoteReviewError('INVALID_RESPONSE');
+  if (['check-status', 'check-log'].includes(operation) && !validRemoteChecks(value, payload, operation === 'check-log')) throw new RemoteReviewError('INVALID_RESPONSE');
   return { requestHash: request.requestHash, result: value };
 }
 export function remoteReviewSender(approvedContract) {

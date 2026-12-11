@@ -47,6 +47,32 @@ backend/model/effort can differ from the original; no implicit selection/provide
 fallback or model invocation is performed. Remote runtime route/policy/readiness
 remain the host's authority. Invalid/widened plans refuse, not omit fields.
 
+## Controller contention before claiming
+
+FIRST creation, preparation dispatch and admission dispatch use a dedicated
+controller-only waiting lock helper. They acquire the existing global admission
+gate THEN the exclusive controller task lock, waiting for competing controller
+stages/readers instead of burning the one candidate on ordinary contention. Both
+held lock pathname/FD identities are revalidated after waiting, including the
+admission gate while waiting for the task lock. Complete context, predecessor,
+origin/root identity and the pre-claim guard are then checked afresh. Cancellation
+is honored before claiming after acquisition; it does not interrupt a kernel wait
+or an already fenced send.
+
+Each stage acquires its own locks; this is not a new whole-workflow transaction.
+The admission gate is released at the existing durable point before transport,
+while the task lock remains held through that stage's acknowledgement. A contender
+waiting on the task can temporarily hold the admission gate, so unrelated
+controller admissions may be delayed or refuse under their existing policies.
+Trusted callbacks must not re-enter controller mutations for the same task or
+acquire the local admission gate while retaining that task lock. Waiting has no
+fairness/deadline guarantee; it is not remote recovery, replay, or readiness proof.
+
+Executor/check/cleanup and other controller lock policies are unchanged. Existing
+candidates and operation fences are re-read after acquisition: a concurrent loser
+still refuses ALREADY_CLAIMED without replacing IDs or sending again. Historical
+incomplete or lost-reply candidates remain inspect-only; this does not repair them.
+
 ## Durable candidate ordering
 
 Use the existing private durable controllerRoot OUTSIDE Git/disposable/mirror
@@ -162,7 +188,14 @@ prepare helpers. Cases cover independent predecessor/host/role bindings, unchang
 initial records, explicit route preservation, incomplete prerequisites, plan/hash/
 identity rejection, concurrency, reservations/collisions, cancellation, lost replies/
 markers/bundles, corrupt/out-of-order state, metadata drift and same-host/workspace
-reuse without an extra add/enqueue. Actual host cases include successful preparation,
+reuse without an extra add/enqueue. `test/controller-revision-locks.test.mjs`
+adds deterministic real-lock contention, cancellation/stale predecessor after wait,
+replaced task/gate inodes (including gate replacement during the task wait), early
+admission release/task exclusion and single-callback/no-replay cases. The native
+fake-SSH FIRST fixture holds a controller reader after candidate creation and
+requires the SAME candidate to complete preparation/admission once the reader
+releases, alongside the unchanged exactly-one concurrent follow-up assertion.
+Actual host cases include successful preparation,
 lost reply AFTER successful host preparation and source drift AFTER initial result
 retention. No live worker, SSH endpoint, model, queue daemon or systemd/check runs.
 Fixtures are not filesystem rollback/power-loss certification.

@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { privateJSON, digest } from './core.mjs';
 import { keys, validHost, isUUID } from './host-protocol.mjs';
 import { validRemoteOwner } from './owner.mjs';
-import { contract, absolute, RemoteReviewError, REMOTE_REVISION_PROTOCOL } from './remote-review-protocol.mjs';
+import { contract, absolute, RemoteReviewError, REMOTE_REVISION_PROTOCOL, REMOTE_CHECKED_PROTOCOL } from './remote-review-protocol.mjs';
+import { checkedProfile } from './remote-checked-contract.mjs';
 import { requestRemoteReview, remoteReviewSender, remoteReviewInvocation } from './remote-review-client.mjs';
 import { createControllerIntent, dispatchControllerPreparation, dispatchControllerAdmission, inspectControllerIntent,
   dispatchControllerCollection, readControllerInitialResult, readControllerInitialPlan, materializeControllerInitialReview, readControllerInitialReview,
@@ -46,12 +47,12 @@ export async function describeRemoteReview(options) {
     isolation: reply.result.isolation, models: reply.result.models, verificationProfiles: [] }];
   const models = [...new Map(environments.flatMap(e => e.models).map(m => [m.id, m])).values()];
   return { executionHost: cfg.transport.expectedHost, ...reply.result, environments, models,
-    remoteExecution: cfg.executionContract.protocol === 1 ? 'source-review-only' : cfg.executionContract.protocol === 2 ? 'initial-no-check' : 'first-revision-no-check' };
+    remoteExecution: cfg.executionContract.protocol === 1 ? 'source-review-only' : cfg.executionContract.protocol === 2 ? 'initial-no-check' : cfg.executionContract.protocol === 3 ? 'first-revision-no-check' : 'first-revision-checked' };
 }
 async function openTask(handle, options, inspectOnly = false) {
   const cfg = configuration(options), task = taskId(handle), expectedHost = cfg.transport.expectedHost;
   const seen = await inspectControllerIntent({ task, expectedHost }, cfg);
-  if (seen.firstRevision && cfg.executionContract.protocol !== REMOTE_REVISION_PROTOCOL
+  if (seen.firstRevision && ![REMOTE_REVISION_PROTOCOL, REMOTE_CHECKED_PROTOCOL].includes(cfg.executionContract.protocol)
     || !inspectOnly && seen.localIntent !== 'READY') throw new RemoteReviewError('INCOMPLETE_OR_UNSUPPORTED');
   return { cfg, task, seen, query: { task, expectedHost, expectedFingerprint: seen.fingerprint } };
 }
@@ -73,7 +74,11 @@ async function status(state) {
 export async function submitRemoteReview(input, owner, options, { guard = () => {}, onIntent = _entry => {} } = {}) {
   input = structuredClone(input); owner = structuredClone(owner);
   const cfg = configuration(options);
-  if (input.executionHost !== cfg.transport.expectedHost.id || !['source-review', 'implementation'].includes(input.environment) || input.profile !== undefined || input.checks?.length !== 0
+  const checked = cfg.executionContract.protocol === REMOTE_CHECKED_PROTOCOL;
+  const profile = checked ? checkedProfile(cfg.executionContract, input.profile) : null;
+  if (input.executionHost !== cfg.transport.expectedHost.id || (checked ? input.environment !== 'implementation-checked'
+    || JSON.stringify(input.checks) !== JSON.stringify(profile.checks)
+    : !['source-review', 'implementation'].includes(input.environment) || input.profile !== undefined || input.checks?.length !== 0)
     || typeof input.brief !== 'string' || !input.brief.trim() || input.brief.length > 32000) throw new RemoteReviewError('INVALID_REQUEST');
   // Descriptive Pi/Taskboard session IDs are not transaction UUIDs. Reject bad
   // metadata before handshake/allocation; all workload identities stay UUIDs.
@@ -86,7 +91,8 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
   let dispatchAttempted = false;
   try {
     const intent = await createControllerIntent({ task, preparationNonce: randomUUID(), admissionNonce: randomUUID(), expectedHost,
-      plan: { environment: input.environment, backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief, checks: [] },
+      plan: { environment: input.environment, backend: selected.backend, model: selected.model, thinking: input.thinking, brief: input.brief, checks: checked ? profile.checks : [],
+        ...(checked ? { profile: profile.id, repository: profile.repository, sourcePolicy: profile.sourcePolicy } : {}) },
       owner: remoteOwner }, { ...cfg, repo: input.repo, guard });
     const query = { task, expectedHost, expectedFingerprint: intent.fingerprint };
     await onIntent({ task: handle, executionHost: expectedHost, fingerprint: intent.fingerprint, nonce: intent.admissionNonce });
@@ -105,7 +111,7 @@ export async function submitRemoteReview(input, owner, options, { guard = () => 
 export async function reviseRemoteReview(input, options, { guard = () => {}, onIntent = _entry => {} } = {}) {
   input = structuredClone(input);
   const state = await openTask(input.task, options), { cfg, seen, query } = state;
-  if (cfg.executionContract.protocol !== REMOTE_REVISION_PROTOCOL) throw new Error('Remote revisions require separately approved payload protocol 3; no local fallback');
+  if (![REMOTE_REVISION_PROTOCOL, REMOTE_CHECKED_PROTOCOL].includes(cfg.executionContract.protocol)) throw new Error('Remote revisions require separately approved payload protocol 3 or 4; no local fallback');
   if (!keys(input, ['task', 'expectedNonce', 'expectedFingerprint', 'model', 'thinking', 'brief', 'backend'],
     ['task', 'expectedNonce', 'expectedFingerprint', 'model', 'thinking', 'brief'])) throw new RemoteReviewError('INVALID_REQUEST');
   if (seen.firstRevision) throw new Error('Only one FIRST remote follow-up is supported, including incomplete candidates; retain this host/workspace, no replay or local fallback');
@@ -143,20 +149,28 @@ export async function reviseRemoteReview(input, options, { guard = () => {}, onI
 async function readControllerRemotePlan(state) {
   return readControllerInitialPlan(attemptQuery(state), state.cfg);
 }
-/** @param {string} handle @param {any} options @param {{logs?:boolean,offset?:number,limit?:number}} [inspection] */
-export async function inspectRemoteReview(handle, options, { logs = false, offset, limit } = {}) {
+/** @param {string} handle @param {any} options @param {{logs?:boolean,offset?:number,limit?:number,checkIndex?:number}} [inspection] */
+export async function inspectRemoteReview(handle, options, { logs = false, offset, limit, checkIndex } = {}) {
   const state = await openTask(handle, options, true), { cfg, task, seen } = state, tail = attemptState(state), revision = seen.firstRevision;
+  if (checkIndex !== undefined && (!logs || cfg.executionContract.protocol !== REMOTE_CHECKED_PROTOCOL || !Number.isInteger(checkIndex) || checkIndex < 0 || checkIndex > 7)) throw new RemoteReviewError('INVALID_REQUEST');
   let current;
   try {
     if (!logs && tail.preparationDispatch !== 'ACKNOWLEDGED') current = {
       remotePreparation: (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-preparation-status' : 'preparation-status', {
         task, expectedHost: cfg.transport.expectedHost, nonce: tail.preparationNonce, ...(revision ? { attempt: revision.attempt } : {}) })).result };
-    else if (logs) current = (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-log' : 'log', {
-      task, expectedHost: cfg.transport.expectedHost, nonce: tail.admissionNonce, attempt: revision?.attempt ?? null,
+    else if (logs) current = (await requestRemoteReview(cfg.transport, cfg.executionContract, checkIndex !== undefined ? 'check-log' : revision ? 'revision-log' : 'log', {
+      task, expectedHost: cfg.transport.expectedHost, nonce: tail.admissionNonce, attempt: revision?.attempt ?? null, ...(checkIndex === undefined ? {} : { index: checkIndex }),
       ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) })).result;
-    else current = { status: await status(state) };
+    else {
+      current = { status: await status(state) };
+      if (cfg.executionContract.protocol === REMOTE_CHECKED_PROTOCOL) {
+        try { current.checkStatus = (await requestRemoteReview(cfg.transport, cfg.executionContract, 'check-status', {
+          task, expectedHost: cfg.transport.expectedHost, nonce: tail.admissionNonce, attempt: revision?.attempt ?? null })).result; }
+        catch { current.checkQuery = 'UNAVAILABLE'; }
+      }
+    }
   } catch { current = { remoteQuery: 'UNAVAILABLE' }; }
-  return { task: handle, executionHost: cfg.transport.expectedHost, controller: seen, ...current, accepted: false, recovery: 'INSPECT_ONLY' };
+  return { ...current, task: handle, executionHost: cfg.transport.expectedHost, controller: seen, accepted: false, recovery: 'INSPECT_ONLY' };
 }
 export async function reviewRemoteReview(handle, options, { guard = () => {} } = {}) {
   let state = await openTask(handle, options), { cfg } = state, tail = attemptState(state);
@@ -181,11 +195,14 @@ export async function reviewRemoteReview(handle, options, { guard = () => {} } =
   return { task: handle, ...(revision ? { attempt: saved.binding.attempt, nonce: saved.binding.nonce, changesRelativeTo: 'previous-result' } : {}),
     executionHost: cfg.transport.expectedHost, collected: true, ...review, resultFingerprint: saved.result.fingerprint,
     mirrorState: available ? 'HANDOFF_RECORDED' : cleanup === 'ACKNOWLEDGED' ? 'CLEANUP_ACKNOWLEDGED' : 'CLEANUP_UNKNOWN', mirrorIsHistorical: true,
-    artifacts: saved.result.artifacts.filter(a => a !== null).map(a => ({ name: a.name, bytes: a.size, path: available ? join(review.mirror, 'artifact-' + a.name) : null })),
+    artifacts: saved.result.artifacts.filter(a => a !== null).map(a => ({ name: a.name, bytes: a.size ?? a.bytes, path: available ? join(review.mirror, 'artifact-' + a.name) : null })),
     sourceFiles: saved.result.source.baseline.length,
     resultFile: join(cfg.controllerRoot, saved.binding.task, revision ? 'revision-collect-result.json' : 'collect-result.json'),
     baseline: available ? join(review.mirror, 'baseline') : null, current: available ? join(review.mirror, 'current') : null,
     reviewFile: available ? join(review.mirror, 'review.json') : null, status: saved.result.status, statusIsHistorical: true,
+    ...(saved.result.checks ? { checks: saved.result.checks.map(c => ({ index: c.index, ...c.outcome })),
+      evidenceComplete: saved.result.checks.every(c => c.outcome.state !== 'INCOMPLETE'),
+      allChecksPassed: saved.result.checks.every(c => c.outcome.passed), currentLiveness: 'UNVERIFIED' } : {}),
     diffViewerAvailable: false, accepted: false, reviewRequired: true };
 }
 export async function cleanupRemoteReview(handle, input, options, { guard = () => {} } = {}) {
@@ -193,9 +210,15 @@ export async function cleanupRemoteReview(handle, input, options, { guard = () =
   const state = await openTask(handle, options), { cfg, seen, task } = state, tail = attemptState(state), revision = !!seen.firstRevision;
   if (input.disposition === undefined && input.summary === undefined) {
     let remote = null;
+    let checkedEvidence = {};
+    if (tail.collectionDispatch === 'ACKNOWLEDGED' && cfg.executionContract.protocol === REMOTE_CHECKED_PROTOCOL) {
+      const current = await (revision ? readControllerRevisionResult : readControllerInitialResult)(resultQuery(state), cfg);
+      checkedEvidence = { result: current.result };
+      if (revision) checkedEvidence.previous = (await readControllerInitialResult({ ...state.query, expectedResultFingerprint: seen.initialResultFingerprint }, cfg)).result;
+    }
     if (tail.collectionDispatch === 'ACKNOWLEDGED') remote = (await requestRemoteReview(cfg.transport, cfg.executionContract, revision ? 'revision-inspect-cleanup' : 'inspect-cleanup', {
       task, expectedHost: cfg.transport.expectedHost, expectedNonce: tail.admissionNonce,
-      expectedFingerprint: revision ? tail.resultFingerprint : seen.initialResultFingerprint, ...(revision ? { attempt: seen.firstRevision.attempt } : {}) })).result;
+      expectedFingerprint: revision ? tail.resultFingerprint : seen.initialResultFingerprint, ...(revision ? { attempt: seen.firstRevision.attempt } : {}), ...checkedEvidence })).result;
     return { task: handle, controller: seen, remote, accepted: false, recovery: 'INSPECT_ONLY', archived: false };
   }
   if (!['used', 'discarded'].includes(input.disposition) || typeof input.summary !== 'string' || !input.summary.trim() || input.summary.length > 2000

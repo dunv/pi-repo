@@ -223,7 +223,12 @@ source-review approvals remain read-only; protocol 2 needs its own runtime/polic
 and compatible deployment/live verification. A separately approved [payload protocol 3](remote-first-execution.md) adds ONE
 FIRST same-host no-check follow-up with explicit revisionLimit=1. It reuses the
 existing host guards and independently accounts for both local mirrors. Arbitrary
-chaining and checked execution remain unsupported. [Paperclip design notes](paperclip-design-notes.md) describe
+chaining remains unsupported. A distinct [payload-4 checked candidate](remote-checked-execution.md)
+now connects checked INITIAL/ONE FIRST, complete local result retention, inert
+review and one-shot remote cleanup. It requires independently pinned remote
+profiles/templates/source policy and separate publication, preparation/approval,
+activation and live qualification; it does not upgrade the installed runtime.
+[Paperclip design notes](paperclip-design-notes.md) describe
 relevant identity/evidence/observability concepts, not a runtime dependency.
 A separate source-only
 [read-only host protocol pilot](host-protocol.md) version 3 implements

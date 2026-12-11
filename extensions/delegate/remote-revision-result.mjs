@@ -61,6 +61,9 @@ export async function collectRemoteRevisionResultLocked(runtimePath, runtime, in
     || !validHost(input.expectedHost) || !isUUID(input.expectedNonce) || typeof observe !== 'function') fail();
   const req = structuredClone(input);
     const state = await loadRemoteRevisionAdmission(runtimePath, runtime, req), { task, candidate, preparation, admission } = state;
+    // Checked FIRST now has an internal admission path, but this OLD envelope
+    // cannot carry its check/predecessor evidence. Never silently omit it.
+    if (task.profile !== undefined || task.checks.length || task.remoteCheck !== undefined || preparation.plan.checkedInitialResult !== undefined) fail();
     await idle(state, runtime, observe); guard();
     const source = await exportSourceSnapshot(task.worktree, runtime), verificationFingerprint = await snapshot(task, runtime);
     const artifacts = await remoteResultArtifacts(preparation.directory), status = await idle(state, runtime, observe);

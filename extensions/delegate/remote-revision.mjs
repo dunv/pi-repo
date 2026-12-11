@@ -12,7 +12,13 @@ import { assertPreparationReady } from './preparation-records.mjs';
 import { assertTaskEnvironment, validateEnvironmentRoute } from './environments.mjs';
 import { validatePolicy } from './prepared.mjs';
 import { collectRemoteResultLocked } from './result-transfer.mjs';
+import { collectCheckedInitialResultLocked } from './checked-result.mjs';
+import { validateRemoteCheckedTask } from './remote-check-approval.mjs';
+import { CHECKED_PREDECESSOR, checkedPredecessorSeal, validateCheckedPredecessorSeal, readCheckedPredecessor, writeCheckedPredecessor } from './checked-predecessor.mjs';
+import { assertCheckJournalIdle } from './check-journal.mjs';
+import { observeSystemdChecks } from './check-systemd.mjs';
 import { exportSourceSnapshot } from './source-transfer.mjs';
+import { taskSourceOptions } from './inert-source-lifecycle.mjs';
 import { assertStopped } from './containment.mjs';
 import { REMOTE_CLEANUP_PLAN, REMOTE_CLEANUP_CLOSING } from './remote-cleanup.mjs';
 import { REVISION_INTENT, REVISION_COMPLETE, revisionClaimDirectory, revisionDirectory, revisionClaim, revisionRecord,
@@ -64,10 +70,12 @@ async function readBrief(path) {
   } finally { await fd.close(); }
 }
 function validateAttempt(plan, claim, intent) {
-  if (!keys(plan, ['task', 'attempt', 'previousNonce', 'expectedFingerprint', 'backend', 'route', 'model', 'thinking', 'remoteRevisionPreparation'])
+  const checked = plan?.checkedInitialResult !== undefined;
+  if (!keys(plan, ['task', 'attempt', 'previousNonce', 'expectedFingerprint', 'backend', 'route', 'model', 'thinking', 'remoteRevisionPreparation', ...(checked ? ['checkedInitialResult'] : [])])
     || plan.task !== claim.task || plan.attempt !== claim.attempt || plan.previousNonce !== claim.previousNonce || plan.remoteRevisionPreparation !== 1
     || plan.expectedFingerprint !== intent.verificationFingerprint || plan.route !== null || !['pi', 'claude'].includes(plan.backend)
     || typeof plan.model !== 'string' || plan.model.length > 256 || typeof plan.thinking !== 'string' || plan.thinking.length > 16 || revisionHash(plan) !== intent.planHash) fail();
+  if (checked && (validateCheckedPredecessorSeal(plan.checkedInitialResult).fingerprint !== intent.resultFingerprint || plan.backend !== 'pi')) fail();
   workerBackend(plan); return plan;
 }
 // Trusted host evidence primitive; caller retains the task lock. It grants no
@@ -80,12 +88,19 @@ export async function remoteRevisionEvidence(runtime, task, claim) {
   if (!present) return { intent: null, complete: null, plan: null, briefHash: null, directory };
   const intent = await optional(join(directory, REVISION_INTENT)), complete = await optional(join(directory, REVISION_COMPLETE));
   const plan = await optional(join(directory, 'attempt.json')), briefHash = await readBrief(join(directory, 'brief.md'));
-  return validateRemoteRevisionEvidence({ intent, complete, plan, briefHash, directory }, claim);
+  const checked = plan?.checkedInitialResult !== undefined;
+  let predecessor = null;
+  if (await exists(join(directory, CHECKED_PREDECESSOR))) {
+    if (!checked) fail();
+    predecessor = await readCheckedPredecessor(directory, plan.checkedInitialResult);
+  }
+  return validateRemoteRevisionEvidence({ intent, complete, plan, briefHash, directory, ...(checked ? { predecessor } : {}) }, claim);
 }
 // Pure copied-evidence validation used after a sealed cleanup has removed
 // scratch. No current source, backend, scope or preparation readiness is inferred.
 export function validateRemoteRevisionEvidence(records, claim) {
-  if (!keys(records, ['intent', 'complete', 'plan', 'briefHash', 'directory']) || typeof records.directory !== 'string') fail();
+  if (!keys(records, ['intent', 'complete', 'plan', 'briefHash', 'directory', 'predecessor'], ['intent', 'complete', 'plan', 'briefHash', 'directory']) || typeof records.directory !== 'string') fail();
+  if (Object.hasOwn(records, 'predecessor') && records.plan?.checkedInitialResult === undefined) fail();
   for (const name of ['intent', 'complete', 'plan']) {
     const value = records[name]; if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value))) fail();
   }
@@ -97,9 +112,12 @@ export function validateRemoteRevisionEvidence(records, claim) {
       host: claim.host, runtime: intent.runtime, resultFingerprint: intent.resultFingerprint, planHash: intent.planHash, briefHash: intent.briefHash })) fail();
     if (plan !== null) validateAttempt(plan, claim, intent);
     if (briefHash !== null && briefHash !== intent.briefHash) fail();
+    if (plan?.checkedInitialResult !== undefined && records.predecessor !== null && records.predecessor !== undefined
+      && (!same(checkedPredecessorSeal(records.predecessor), plan.checkedInitialResult)
+        || records.predecessor.kind !== 'remote-checked-initial-result' || records.predecessor.version !== 1)) fail();
     if (complete !== null) {
       validateRevisionComplete(complete, claim, intent);
-      if (plan === null || briefHash === null) fail();
+      if (plan === null || briefHash === null || plan.checkedInitialResult !== undefined && !records.predecessor) fail();
     }
   }
   return records;
@@ -107,7 +125,7 @@ export function validateRemoteRevisionEvidence(records, claim) {
 // After claiming, ordinary idle/launch adapters deliberately refuse this task.
 // Trusted preparation/admission callers recheck only the ORIGINAL current
 // job/scope under the exclusive task lock, without queue actions here.
-export async function originalRevisionIdle(task, runtime, records, observe) {
+export async function originalRevisionIdle(task, runtime, records, observe, { observeScopes, fs } = {}) {
   const current = await observe(task.id), label = `pi:${task.namespace}:${task.nonce}`;
   if (current?.namespace !== task.namespace || !Array.isArray(current.tasks)) fail();
   const matching = current.tasks.filter(row => row.label === label);
@@ -115,8 +133,9 @@ export async function originalRevisionIdle(task, runtime, records, observe) {
   for (const row of current.tasks) if ((row.label === label || row.references?.includes(task.id)) && !['EXITED', 'KILLED'].includes(row.phase)) fail();
   if (await exists(join(task.directory, 'containment.json'))) await assertStopped(task, undefined);
   else if (await exists(join(task.directory, 'started.json'))) fail();
+  if (task.remoteCheck !== undefined) await assertCheckJournalIdle(runtime, { observeScopes: observeScopes ?? (() => observeSystemdChecks(runtime)), fs });
 }
-export async function prepareRemoteRevision(runtimePath, input, { observe, guard = () => {} } = {}) {
+export async function prepareRemoteRevision(runtimePath, input, { observe, observeScopes, fs, guard = () => {} } = {}) {
   const req = prepareInput(input);
   try {
     const runtime = await runtimeFrom(runtimePath), bytes = await readFile(runtimePath), host = await currentExecutionHost(runtime);
@@ -127,24 +146,35 @@ export async function prepareRemoteRevision(runtimePath, input, { observe, guard
       const task = await loadWorkspace(runtime, req.task);
       if (await revisionClaim(runtime, req.task)) throw new RevisionPreparationError('ALREADY_CLAIMED');
       await assertNoRemoteRevision(task, runtime);
+      const checked = task.environment === 'implementation-checked';
       if (task.remotePreparation !== 1 || task.remoteAdmission !== 1 || task.attempt !== undefined || task.nonce !== req.expectedNonce
-        || !sameHost(task.executionHost, host) || !['source-review', 'implementation'].includes(task.environment) || task.profile !== undefined || task.checks.length
+        || !sameHost(task.executionHost, host) || (checked ? runtime.remoteExecutionProtocol !== 4 || runtime.remoteCheckProtocol !== 1 || runtime.revisionProtocol !== 1
+          || runtime.remoteRevisionAdmissionProtocol !== 1 || req.plan.backend !== 'pi'
+          : !['source-review', 'implementation'].includes(task.environment) || task.profile !== undefined || task.checks.length)
         || await exists(join(task.directory, 'revisions')) || await exists(join(task.directory, REMOTE_CLEANUP_PLAN)) || await exists(join(task.directory, REMOTE_CLEANUP_CLOSING))
         || await exists(join(task.directory, REVISION_CLEANUP_PLAN)) || await exists(join(task.directory, REVISION_CLEANUP_CLOSING))) fail();
-      await assertPreparationReady(task, runtime, runtimePath);
+      const originalPreparation = await assertPreparationReady(task, runtime, runtimePath);
+      if (checked && new Set([task.id, task.nonce, originalPreparation.claim.nonce, req.attempt, req.nonce]).size !== 5) fail();
       const admission = await admissionRecords(task); if (!admission?.complete) fail();
-      validateInput({ ...req.plan, repo: task.repo, namespace: task.namespace, environment: task.environment, checks: [] });
+      if (checked) await validateRemoteCheckedTask(runtimePath, runtime, task);
+      validateInput({ ...req.plan, repo: task.repo, namespace: task.namespace, environment: task.environment, checks: task.checks,
+        ...(checked ? { profile: task.profile } : {}) });
       workerBackend(req.plan, runtime); assertTaskEnvironment(task, runtime); validateEnvironmentRoute(req.plan, task.execution); await validatePolicy(task.execution);
       await assertWorkspaceIdle(task, runtime, observe); await assertRegisteredAdmissionWorktree(task, runtime);
       const collectReq = { task: req.task, expectedHost: req.expectedHost, expectedNonce: req.expectedNonce };
-      const before = await collectRemoteResultLocked(runtimePath, runtime, collectReq, { observe, guard });
+      const collect = checked ? collectCheckedInitialResultLocked : collectRemoteResultLocked;
+      const before = await collect(runtimePath, runtime, collectReq, { observe, observeScopes, fs, guard });
       if (before.fingerprint !== req.expectedFingerprint) throw new RevisionPreparationError('STALE_RESULT');
+      // This bounded FIRST approval covers failed/stale/not-run checks, not
+      // recovery of missing trusted heavy-check outcome evidence.
+      if (checked && before.checks.some(check => check.outcome.state === 'INCOMPLETE')) fail();
       const plan = { task: task.id, attempt: req.attempt, previousNonce: task.nonce, expectedFingerprint: before.verificationFingerprint,
-        backend: req.plan.backend, route: null, model: req.plan.model, thinking: req.plan.thinking, remoteRevisionPreparation: 1 };
+        backend: req.plan.backend, route: null, model: req.plan.model, thinking: req.plan.thinking, remoteRevisionPreparation: 1,
+        ...(checked ? { checkedInitialResult: checkedPredecessorSeal(before) } : {}) };
       const taskHash = admissionPlanHash(task), briefHash = digest(Buffer.from(req.plan.brief));
       const seal = { path: runtimePath, sha256: digest(bytes) }, claimRoot = revisionClaimDirectory(runtime, req.task);
       if (!await revisionDirectory(claimRoot, true)) await newDirectory(claimRoot);
-      const fresh = await collectRemoteResultLocked(runtimePath, runtime, collectReq, { observe, guard });
+      const fresh = await collect(runtimePath, runtime, collectReq, { observe, observeScopes, fs, guard });
       if (fresh.fingerprint !== before.fingerprint || digest(await readFile(runtimePath)) !== seal.sha256) throw new RevisionPreparationError('STALE_RESULT');
       guard();
       const claim = { version: 1, task: task.id, attempt: req.attempt, nonce: req.nonce, previousAttempt: null, previousNonce: task.nonce,
@@ -162,16 +192,18 @@ export async function prepareRemoteRevision(runtimePath, input, { observe, guard
           planHash: revisionHash(plan), briefHash, recordedAt: now() };
         await revisionRecord(directory, REVISION_INTENT, intent); await release();
         await revisionRecord(directory, 'brief.md', req.plan.brief); await revisionRecord(directory, 'attempt.json', plan);
+        if (checked) await writeCheckedPredecessor(directory, before, plan.checkedInitialResult);
         if (!same(task, await loadWorkspace(runtime, task.id)) || digest(await readFile(runtimePath)) !== seal.sha256
-          || await snapshot(task, runtime) !== before.verificationFingerprint || (await exportSourceSnapshot(task.worktree, runtime)).fingerprint !== before.source.fingerprint) fail();
+          || await snapshot(task, runtime) !== before.verificationFingerprint || (await exportSourceSnapshot(task.worktree, runtime, taskSourceOptions(task))).fingerprint !== before.source.fingerprint) fail();
         await assertPreparationReady(task, runtime, runtimePath); await assertRegisteredAdmissionWorktree(task, runtime);
-        await originalRevisionIdle(task, runtime, admission, observe);
+        await originalRevisionIdle(task, runtime, admission, observe, { observeScopes, fs });
         const prepared = await remoteRevisionEvidence(runtime, task.id, claim);
         if (!prepared.intent || prepared.complete || !same(prepared.plan, plan) || prepared.briefHash !== briefHash) fail();
         await assertRevisionAttempt(runtime, req.attempt); await assertNonceReservation(runtime, req.nonce);
         if (!same(await revisionClaim(runtime, task.id), claim) || !same(task, await loadWorkspace(runtime, task.id))
           || digest(await readFile(runtimePath)) !== seal.sha256 || await snapshot(task, runtime) !== before.verificationFingerprint
-          || (await exportSourceSnapshot(task.worktree, runtime)).fingerprint !== before.source.fingerprint) fail();
+          || (await exportSourceSnapshot(task.worktree, runtime, taskSourceOptions(task))).fingerprint !== before.source.fingerprint) fail();
+        if (checked) await validateRemoteCheckedTask(runtimePath, runtime, task);
         await revisionRecord(directory, REVISION_COMPLETE,
           { version: 1, task: task.id, attempt: req.attempt, nonce: req.nonce, intentHash: revisionHash(intent), recordedAt: now() });
         return { task: task.id, attempt: req.attempt, nonce: req.nonce, previousNonce: task.nonce, executionHost: host,

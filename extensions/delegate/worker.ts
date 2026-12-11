@@ -11,6 +11,7 @@ import { toolSummary } from "./progress.mjs";
 import { observeInvalidTools, INVALID_TOOL_ARTIFACT } from "./invalid-tools.mjs";
 import { assertTaskEnvironment, assertTool, readable, workerTools } from "./environments.mjs";
 import { validatePolicy } from "./prepared.mjs";
+import { createCheckClient } from "./check-client.mjs";
 
 const exec = promisify(execFile);
 export default async function (pi: ExtensionAPI) {
@@ -66,6 +67,15 @@ export default async function (pi: ExtensionAPI) {
     return { runtime, task };
   }
   const startup = await context();
+  const remoteChecked = startup.task.remoteCheck !== undefined || startup.runtime.remoteExecutionProtocol === 4 && startup.task.environment === "implementation-checked";
+  if (remoteChecked && (startup.runtime.remoteExecutionProtocol !== 4 || startup.runtime.remoteCheckProtocol !== 1
+    || startup.task.remotePreparation !== 1 || startup.task.environment !== "implementation-checked")) {
+    throw new Error("Remote checked client unavailable; no local fallback");
+  }
+  // Pure configuration here; sockets open only when the tool executes. Only
+  // the trusted OUTER broker touches host locks, scopes or prepared bundles.
+  const checkClient = remoteChecked ? createCheckClient(process.env, startup.task.checks.length) : undefined;
+  pi.on("session_shutdown", () => { checkClient?.close(); });
   pi.on("session_start", () => { pi.setActiveTools(workerTools(startup.task)); });
   pi.on("tool_call", async event => {
     try {
@@ -87,9 +97,16 @@ export default async function (pi: ExtensionAPI) {
     name: "delegate_check", label: "Run planned verification", executionMode: "sequential",
     description: "Run one orchestrator-planned verification check by zero-based index. All delegated heavy checks share a machine-wide lock. No arbitrary commands, implicit SDK bootstrap, timeout or retry. Check output/evidence stays in task artifacts. Do not loop on failures; report blockers.",
     parameters: Type.Object({ index: Type.Integer({ minimum: 0, maximum: 7 }) }),
-    async execute(_id, input) {
+    async execute(_id, input, signal) {
       const { runtime, task } = await context();
       if (!task.checks[input.index]) throw new Error("Check not planned");
+      if (checkClient) {
+        const result = await checkClient.check(input.index, signal);
+        return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: undefined };
+      }
+      if (task.remoteCheck !== undefined || task.remotePreparation !== undefined && task.environment === "implementation-checked") {
+        throw new Error("Remote checked client unavailable; no local fallback");
+      }
       const args = [join(runtime.state, "verification.lock"), runtime.node,
         join(dirname(fileURLToPath(import.meta.url)), "check.mjs"), runtimePath!, id!, String(input.index), ...(attempt === undefined ? [] : [attempt])];
       let output: string;

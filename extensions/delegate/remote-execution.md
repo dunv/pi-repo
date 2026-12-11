@@ -5,8 +5,15 @@ behind a distinct payload protocol 2 and explicit runtime/policy approval. The
 protocol-1 source-review boundary below is unchanged. A separately approved
 [payload protocol 3](remote-first-execution.md) now connects ONE FIRST no-check
 follow-up through tools/transport/operator/result/two-sided cleanup. It cannot
-upgrade retained tasks. Arbitrary chaining and check-bearing transport remain
-unsupported. [Paperclip design notes](paperclip-design-notes.md)
+upgrade retained tasks. Arbitrary chaining remains unsupported. The distinct
+[native payload-4 checked candidate](remote-checked-execution.md) connects checked
+INITIAL/ONE FIRST through bounded transport, durable local controller retention,
+inert review and separately guarded cleanup. The
+[remote checked-preparation foundation](remote-check-preparation.md) supplies its
+independently approved remote templates, isolated execution and broker plumbing.
+Site enablement, publication/pins, preparation/approval, activation and live
+qualification remain separate gates; no existing task is upgraded.
+[Paperclip design notes](paperclip-design-notes.md)
 record relevant concepts without adopting its orchestration stack or retry policy.
 
 Status: **INITIAL source-review now has complete opt-in source/tool/SSH wiring,
@@ -15,7 +22,9 @@ workflow](remote-source-review.md) connects discovery/preparation/admission/stat
 logs/collection/local review/two-sided cleanup behind explicit private approvals
 and exact remote runtime/policy/source pins. It preserves all existing host and
 controller guards. No config, remote runtime/auth approval or endpoint is installed;
-no live worker is run. Remote edits/checks/revisions remain unsupported by tools.
+no live worker is run by source changes. Payload 1 stays source-review-only;
+no-check edits/FIRST require payloads 2/3, and checked execution requires the
+separate payload-4 catalog/runtime approval.
 The broader design below retains those remaining gates. [The pilot](host-protocol.md) extracts shared
 local collection and implements fixed SSH describe/status/log plus protocol-3
 initial/revision admission inspection and [receipt-bound logs](admission-log.md),

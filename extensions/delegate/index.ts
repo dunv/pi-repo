@@ -103,7 +103,7 @@ export default function (pi: ExtensionAPI) {
         const description = await describeRemoteReview(await remoteConfig(config, input.executionHost));
         entries = description.models.map((m: any) => ({ id: m.id, name: m.id, backend: m.backend, model: m.model,
           provider: m.backend === "claude" ? "claude-code" : m.model.split("/")[0], configured: true, executionHost: description.executionHost,
-          capabilities: { sourceTools: true, plannedChecks: false, thinking: m.thinking }, authentication: { workerVerified: false } }))
+          capabilities: { sourceTools: true, plannedChecks: description.environments.some((e: any) => e.capabilities.checks && e.models.some((r: any) => r.id === m.id)), thinking: m.thinking }, authentication: { workerVerified: false } }))
           .filter((m: any) => (!input.backend || m.backend === input.backend) && (!input.provider || m.provider === input.provider)
             && (!input.query || m.id.toLowerCase().includes(input.query.toLowerCase())));
       } else entries = catalogue(config, ctx.modelRegistry, input);
@@ -129,9 +129,10 @@ export default function (pi: ExtensionAPI) {
       if (input.executionHost !== undefined) {
         const remote = await describeRemoteReview(await remoteConfig(config, input.executionHost));
         return response({ interfaceVersion: 2, executionHost: remote.executionHost, environments: remote.environments.map((entry: any) => ({ id: entry.id, interfaceVersion: 2,
-          capabilities: entry.capabilities, isolation: entry.isolation, verificationProfiles: entry.verificationProfiles, launcher: null, path: null,
+          capabilities: entry.capabilities, isolation: entry.isolation, verificationProfiles: entry.verificationProfiles,
+          ...(entry.verificationPlans ? { verificationPlans: entry.verificationPlans } : {}), launcher: null, path: null,
           routes: { pi: entry.models.filter((m: any) => m.backend === "pi").map((m: any) => m.model), claude: entry.models.filter((m: any) => m.backend === "claude").map((m: any) => m.model) } })),
-          readinessVerified: false, checks: false, revisions: remote.revisions, ...(remote.revisions ? { revisionLimit: remote.revisionLimit } : {}) });
+          readinessVerified: false, checks: remote.checks, revisions: remote.revisions, ...(remote.revisions ? { revisionLimit: remote.revisionLimit } : {}) });
       }
       const entries = environments(config);
       if (!entries) throw new Error("Activate a supported environment contract runtime; no fallback");
@@ -162,7 +163,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_revise", label: "Continue delegate work", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["pueue_submit"],
-    description: "Explicitly start a fresh follow-up in an idle disposable workspace, including an orphan. No custody/adoption/resume protocol. Use the latest nonce and fingerprint from review, exact model/thinking and a self-contained brief. Reuses the worktree, build directory, frozen environment and checks. Current jobs/scopes must be idle. Failed work is not automatically retried. Remote handles support only an advertised FIRST no-check follow-up (revisionLimit=1), not arbitrary chaining or local fallback. Main agent reviews the new result and cleans up after handoff.",
+    description: "Explicitly start a fresh follow-up in an idle disposable workspace, including an orphan. No custody/adoption/resume protocol. Use the latest nonce and fingerprint from review, exact model/thinking and a self-contained brief. Reuses the worktree, build directory, frozen environment and checks. Current jobs/scopes must be idle. Failed work is not automatically retried. Remote handles support only one advertised same-host FIRST follow-up (revisionLimit=1), with the original profile/check plan frozen, not arbitrary chaining or local fallback. Main agent reviews the new result and cleans up after handoff.",
     parameters: Type.Object({ task: Type.String(), expectedNonce: Type.String({ minLength: 1 }), expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
       brief: Type.String({ minLength: 1, maxLength: 32000 }), backend: backendSchema, model: Type.String(), thinking: thinkingSchema }),
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold("Subagent · follow-up")) + `\n${args.model} · requested thinking: ${args.thinking}`, 0, 0); },
@@ -184,9 +185,9 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "delegate_review", label: "Collect delegate result", exposure: "model-only", executionMode: "sequential", reachesTools: () => ["worktree_panel_target"],
-    description: "List disposable workspaces, or collect an idle workspace result by task UUID, regardless of spawning session. Orphans can be inspected/continued without adoption. Reports are untrusted; main agent reads the full patch/new files/context/checks and reports a verdict. Collection is not acceptance or integration. Preserve needed results, then apply/discard and call delegate_cleanup. No automatic retry, publication or cleanup. Remote-review handles support statusOnly/logs; results are inert local files, not Git worktrees.",
+    description: "List disposable workspaces, or collect an idle workspace result by task UUID, regardless of spawning session. Orphans can be inspected/continued without adoption. Reports are untrusted; main agent reads the full patch/new files/context/checks and reports a verdict. Collection is not acceptance or integration. Preserve needed results, then apply/discard and call delegate_cleanup. No automatic retry, publication or cleanup. Remote-review handles support statusOnly/logs; checkIndex with logs=true selects an approved check log on payload 4. Worker state, check outcomes and evidence completeness are distinct. Results are inert local files, not Git worktrees.",
     parameters: Type.Object({ task: Type.Optional(Type.String()), openDiff: Type.Optional(Type.Boolean()), statusOnly: Type.Optional(Type.Boolean()),
-      logs: Type.Optional(Type.Boolean()), offset: Type.Optional(Type.Integer({ minimum: 0 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16384 })) }),
+      logs: Type.Optional(Type.Boolean()), checkIndex: Type.Optional(Type.Integer({ minimum: 0, maximum: 7 })), offset: Type.Optional(Type.Integer({ minimum: 0 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16384 })) }),
     renderCall(args, theme) { return new Text(theme.fg("toolTitle", theme.bold(args.task ? "Subagent · collect changes and report" : "Subagents · workspaces")), 0, 0); },
     renderResult(result, { expanded, isPartial }, theme) {
       const raw = result.content.filter(b => b.type === "text").map(b => b.text).join("\n");
@@ -217,13 +218,13 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, input, signal, _update, ctx) {
       const start = epoch, config = await runtime();
       if (isRemoteReview(input.task)) {
-        if (!input.logs && (input.offset !== undefined || input.limit !== undefined)) throw new Error("Log byte bounds require logs=true");
+        if (!input.logs && (input.offset !== undefined || input.limit !== undefined || input.checkIndex !== undefined)) throw new Error("Log byte bounds require logs=true");
         if (input.openDiff) throw new Error("Remote review mirrors are inert files, not Git worktrees; read their baseline/current/review files instead");
         const remote = await remoteConfig(config);
-        if (input.statusOnly || input.logs) return response(await inspectRemoteReview(input.task!, remote, { logs: input.logs, offset: input.offset, limit: input.limit }));
+        if (input.statusOnly || input.logs) return response(await inspectRemoteReview(input.task!, remote, { logs: input.logs, offset: input.offset, limit: input.limit, checkIndex: input.checkIndex }));
         return response(await reviewRemoteReview(input.task!, remote, { guard: () => guard(start, signal) }));
       }
-      if (input.statusOnly || input.logs || input.offset !== undefined || input.limit !== undefined) throw new Error("Status/log parameters require a remote-review task handle; use Pueue for local jobs");
+      if (input.statusOnly || input.logs || input.offset !== undefined || input.limit !== undefined || input.checkIndex !== undefined) throw new Error("Status/log parameters require a remote-review task handle; use Pueue for local jobs");
       if (!input.task) {
         return response(await listWorkspaces(config));
       }

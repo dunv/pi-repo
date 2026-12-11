@@ -16,6 +16,9 @@ import { remoteRevisionEvidence, originalRevisionIdle } from './remote-revision.
 import { assertTaskEnvironment, validateEnvironmentRoute } from './environments.mjs';
 import { validatePolicy } from './prepared.mjs';
 import { exportSourceSnapshot } from './source-transfer.mjs';
+import { taskSourceOptions } from './inert-source-lifecycle.mjs';
+import { validateRemoteCheckedTask } from './remote-check-approval.mjs';
+import { checkedInitialBinding, validateRetainedCheckedInitialResult } from './checked-result.mjs';
 
 export class RevisionAdmissionError extends Error {
   constructor(code) { super(`Remote revision admission: ${code}. Inspect retained evidence; no replay, repair or fallback.`); this.code = code; }
@@ -62,19 +65,27 @@ async function prepared(task, runtime, runtimePath, candidate) {
   const runtimeBytes = await readFile(runtimePath);
   if (!same(runtime, JSON.parse(runtimeBytes))) fail();
   if (!same(task, await loadWorkspace(runtime, task.id)) || !same(candidate, await revisionClaim(runtime, task.id))) fail();
+  const checked = task.environment === 'implementation-checked';
   if (runtime.remoteRevisionAdmissionProtocol !== 1 || runtime.remoteRevisionPreparationProtocol !== 1 || runtime.remotePreparationProtocol !== 1
     || runtime.remoteAdmissionProtocol !== 1 || runtime.environmentProtocol !== 2 || runtime.disposableProtocol !== 1
     || runtime.containmentProtocol !== 1 || runtime.revisionProtocol !== 1 || !runtime.workerSlice
     || task.remotePreparation !== 1 || task.remoteAdmission !== 1 || task.attempt !== undefined || task.closing !== undefined
     || task.nonce !== candidate.previousNonce || admissionPlanHash(task) !== candidate.taskHash
-    || !sameHost(task.executionHost, candidate.host) || !['source-review', 'implementation'].includes(task.environment)
-    || task.profile !== undefined || task.checks.length) fail();
+    || !sameHost(task.executionHost, candidate.host) || (checked ? runtime.remoteExecutionProtocol !== 4 || runtime.remoteCheckProtocol !== 1
+      : !['source-review', 'implementation'].includes(task.environment) || task.profile !== undefined || task.checks.length)) fail();
   await assertPreparationReady(task, runtime, runtimePath);
   const initial = await admissionRecords(task); if (!initial?.complete || await admissionBriefHash(task) !== initial.intent.briefHash) fail();
   await assertNonceReservation(runtime, initial.intent.nonce);
   await assertRevisionAttempt(runtime, candidate.attempt); await assertNonceReservation(runtime, candidate.nonce);
   const evidence = await remoteRevisionEvidence(runtime, task.id, candidate);
   if (!evidence.complete || evidence.intent.runtime.path !== runtimePath || digest(runtimeBytes) !== evidence.intent.runtime.sha256) fail();
+  if (checked) {
+    await validateRemoteCheckedTask(runtimePath, runtime, task);
+    if (!evidence.plan.checkedInitialResult || !evidence.predecessor || evidence.plan.backend !== 'pi') fail();
+    const predecessor = validateRetainedCheckedInitialResult(evidence.predecessor, checkedInitialBinding(task, runtimePath, digest(runtimeBytes)));
+    if (predecessor.fingerprint !== evidence.intent.resultFingerprint || predecessor.verificationFingerprint !== evidence.intent.verificationFingerprint
+      || predecessor.source.fingerprint !== evidence.intent.sourceFingerprint || predecessor.checks.some(check => check.outcome.state === 'INCOMPLETE')) fail();
+  } else if (evidence.plan.checkedInitialResult !== undefined || evidence.predecessor !== undefined) fail();
   workerBackend(evidence.plan, runtime); assertTaskEnvironment(task, runtime); validateEnvironmentRoute(evidence.plan, task.execution);
   await validatePolicy(task.execution); await assertRegisteredAdmissionWorktree(task, runtime);
   for (const name of ['remote-cleanup.json', 'remote-cleanup-closing.json']) if (await exists(join(task.directory, name))) fail();
@@ -82,7 +93,7 @@ async function prepared(task, runtime, runtimePath, candidate) {
 }
 async function fresh(task, runtime, evidence) {
   if (await snapshot(task, runtime) !== evidence.intent.verificationFingerprint
-    || (await exportSourceSnapshot(task.worktree, runtime)).fingerprint !== evidence.intent.sourceFingerprint) throw new RevisionAdmissionError('STALE_SOURCE');
+    || (await exportSourceSnapshot(task.worktree, runtime, taskSourceOptions(task))).fingerprint !== evidence.intent.sourceFingerprint) throw new RevisionAdmissionError('STALE_SOURCE');
 }
 async function records(runtime, candidate, evidence, claim) {
   const directory = evidence.directory;
@@ -122,7 +133,7 @@ async function matching(backend, task, nonce) {
   if (matches.length > 1 || matches.some(row => !row.references?.includes(task.id))) fail();
   return matches[0];
 }
-async function initialIdle(task, runtime, initial, backend, allowed) {
+async function initialIdle(task, runtime, initial, backend, allowed, checkOptions) {
   await originalRevisionIdle(task, runtime, initial, async () => {
     const rows = await backend.tasks(task.id);
     if (!allowed) return { namespace: backend.config.namespace, tasks: rows };
@@ -130,9 +141,9 @@ async function initialIdle(task, runtime, initial, backend, allowed) {
     if (matching.length !== 1 || matching[0].id !== allowed.id || matching[0].created !== allowed.created
       || matching[0].phase !== 'STASHED' || !matching[0].references?.includes(task.id)) fail();
     return { namespace: backend.config.namespace, tasks: rows.filter(row => row !== matching[0]) };
-  });
+  }, checkOptions);
 }
-export async function admitRemoteRevision(runtimePath, input, { backend, guard = () => {} } = {}) {
+export async function admitRemoteRevision(runtimePath, input, { backend, observeScopes, fs, guard = () => {} } = {}) {
   const req = request(input, true);
   try {
     const runtime = await runtimeFrom(runtimePath), host = await currentExecutionHost(runtime);
@@ -143,14 +154,19 @@ export async function admitRemoteRevision(runtimePath, input, { backend, guard =
       const evidence = await prepared(task, runtime, runtimePath, candidate);
       if (req.expectedPreparationNonce !== candidate.nonce || req.expectedFingerprint !== evidence.intent.resultFingerprint
         || req.nonce === task.nonce) fail();
+      if (task.remoteCheck !== undefined) {
+        const originalPreparation = await assertPreparationReady(task, runtime, runtimePath);
+        if ([task.id, candidate.attempt, candidate.nonce, candidate.previousNonce, originalPreparation.claim.nonce].includes(req.nonce)) fail();
+      }
       await records(runtime, candidate, evidence, null);
       for (const name of ['started.json', 'containment.json', 'result.json']) if (await exists(join(evidence.directory, name))) fail();
       backendFor(backend, runtime, task); await backend.check();
-      await initialIdle(task, runtime, evidence.initial, backend); await fresh(task, runtime, evidence);
+      const checkOptions = { observeScopes, fs };
+      await initialIdle(task, runtime, evidence.initial, backend, undefined, checkOptions); await fresh(task, runtime, evidence);
       if (await matching(backend, task, req.nonce)) throw new RevisionAdmissionError('ALREADY_CLAIMED');
       const group = admissionGroup(task.namespace); await backend.delegateGroup(group);
       await prepared(task, runtime, runtimePath, candidate); await fresh(task, runtime, evidence);
-      await initialIdle(task, runtime, evidence.initial, backend); guard();
+      await initialIdle(task, runtime, evidence.initial, backend, undefined, checkOptions); guard();
       const claim = { version: 1, task: task.id, attempt: candidate.attempt, nonce: req.nonce,
         preparationClaimHash: revisionHash(candidate), recordedAt: now() };
       try {
@@ -169,7 +185,7 @@ export async function admitRemoteRevision(runtimePath, input, { backend, guard =
         const receipt = { version: 1, task: task.id, attempt: candidate.attempt, nonce: req.nonce, intentHash: recordHash(intent),
           id, created: row.created, recordedAt: now() };
         validateReceipt(intent, receipt); await durableRecord(evidence.directory, RECEIPT, receipt);
-        await initialIdle(task, runtime, evidence.initial, backend, { id: receipt.id, created: receipt.created, label });
+        await initialIdle(task, runtime, evidence.initial, backend, { id: receipt.id, created: receipt.created, label }, checkOptions);
         const latest = await prepared(task, runtime, runtimePath, candidate);
         const recorded = await records(runtime, candidate, latest, await permanent(runtime, candidate));
         if (!recorded || !same(recorded.intent, intent) || !same(recorded.receipt, receipt) || recorded.complete) fail();

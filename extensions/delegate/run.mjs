@@ -5,6 +5,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { assertTaskEnvironment, workerTools, environmentCommand, environmentPath, environmentInstructions } from './environments.mjs';
 import { runClaude } from './claude.mjs';
 import { validatePolicy, validatePrepared } from './prepared.mjs';
+import { validateRemoteCheckedTask } from './remote-check-approval.mjs';
+import { startRemoteCheckBroker } from './check-broker.mjs';
 import { timestampLine } from './logging.mjs';
 import { assertContained } from './containment.mjs';
 import { withTaskLock } from './lock.mjs';
@@ -31,7 +33,9 @@ async function runWorker(runtimePath, id, attempt) {
   const backend = workerBackend(plan, runtime);
   assertTaskEnvironment(task, runtime);
   await validatePolicy(task.execution);
-  await validatePrepared(task, task.worktree, task.verification);
+  const remoteChecked = task.remoteCheck !== undefined || runtime.remoteExecutionProtocol === 4 && task.environment === 'implementation-checked';
+  if (remoteChecked) await validateRemoteCheckedTask(runtimePath, runtime, task);
+  else await validatePrepared(task, task.worktree, task.verification);
   if (runtime.containmentProtocol === 1) await assertContained(task, attempt);
   await assertWorktree(task, runtime, attempt === undefined);
   if (attempt !== undefined && await snapshot(task, runtime) !== plan.expectedFingerprint) {
@@ -57,10 +61,22 @@ async function runWorker(runtimePath, id, attempt) {
   log(`[delegate] Initiated by: ${task.initiatorLabel ?? initiatorLabel(task.owner)} session=${task.owner.session}`);
   log(`[delegate] Worker starting: task=${id}${attempt ? ` revision=${attempt}` : ''} model=${plan.model} requested-thinking=${plan.thinking}`);
   log(`[delegate] Prompt file: ${JSON.stringify(join(directory, 'brief.md'))}`);
-  const result = backend === 'claude' ? await runClaude(runtime, runtimePath, task, plan, directory, attempt) : await runToFiles(launch.command, launch.args, {
-    cwd: task.worktree, env: { ...envFor({ ...runtime, path: environmentPath(task, runtime) }), PI_DELEGATE_RUNTIME: runtimePath, PI_DELEGATE_TASK: id,
-      ...(attempt === undefined ? {} : { PI_DELEGATE_ATTEMPT: attempt }) },
-  }, join(directory, 'report.md'), join(directory, 'worker.log'), true, undefined, true);
+  // Remote checked routes are Pi-only for now. Never start a broker then run a
+  // backend that lacks the index-only client, or fall back to local check.mjs.
+  if (remoteChecked && backend !== 'pi') throw new Error('Remote checked backend unsupported; no fallback');
+  const broker = remoteChecked ? await startRemoteCheckBroker(runtimePath, id, attempt) : undefined;
+  let result;
+  try {
+    result = backend === 'claude' ? await runClaude(runtime, runtimePath, task, plan, directory, attempt) : await runToFiles(launch.command, launch.args, {
+      cwd: task.worktree, env: { ...envFor({ ...runtime, path: environmentPath(task, runtime) }), PI_DELEGATE_RUNTIME: runtimePath, PI_DELEGATE_TASK: id,
+        ...(attempt === undefined ? {} : { PI_DELEGATE_ATTEMPT: attempt }), ...(broker?.environment ?? {}) },
+    }, join(directory, 'report.md'), join(directory, 'worker.log'), true, undefined, true);
+  } finally {
+    // SDK exit/abort or launch failure closes admission and drains accepted host
+    // checks before taking the final source fingerprint or releasing task lock.
+    // Abrupt host death is different: durable journal/scope guards stay binding.
+    await broker?.close();
+  }
   const failure = backend === 'pi' ? await invalidToolFailure(workerOutputDirectory(task, runtime, attempt)) : undefined;
   const outcome = failure ? { ...result, workerCode: result.code, code: result.code || 1, ...failure } : result;
   let fingerprint, integrityError;

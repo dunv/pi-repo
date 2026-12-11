@@ -14,6 +14,10 @@ changed. Preparation never starts a worker, check, daemon or provider call.
 `exportSourceSnapshot(canonicalRepoRoot, trustedRuntime)` in
 `source-transfer.mjs` returns a version-1 canonical JSON-compatible manifest.
 `validateSourceSnapshot(value)` validates and canonicalizes it before any import.
+These default APIs remain source-v1/strict. An explicit independently approved
+nonempty `{sourcePolicy}` selects the separate [inert checked source-v2
+contract](inert-source-transfer.md); it never changes these defaults or enables
+native checked transfer. Empty policy retains byte-identical version-1 hashes.
 The Git object format is explicitly **SHA-1 only**, not silently converted.
 
 The manifest contains:
@@ -76,7 +80,9 @@ or compromised kernel/Git binary.
   are unsupported (case-insensitively), including symlink targets. Root Git
   metadata is deliberately not source. **There is no silent exclusion of tracked
   guidance/control files**: repositories containing these source paths refuse.
-  Broader guidance transfer needs a separately reviewed explicit contract.
+  The separately versioned [inert checked-data allowance](inert-source-transfer.md)
+  permits only three exact regular-file paths under independent checked approval,
+  never symlink targets, guidance discovery or a global path relaxation.
 
 These conservative limits mean not every repository is supported yet. Do not
 loosen them or omit source just to make a preparation succeed.

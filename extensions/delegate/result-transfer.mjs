@@ -23,8 +23,8 @@ const inside = (p, root) => p === root || p.startsWith(root + '/');
 
 // Deliberately distinct from a core verification fingerprint and repository inode.
 // This is the deterministic base created by the version-1 remote source preparer.
-export function remoteSourceBase(source) {
-  const validated = validateSourceSnapshot(source);
+export function remoteSourceBase(source, options = {}) {
+  const validated = validateSourceSnapshot(source, options);
   if (validated.baselineTree === source.head.tree) return source.head.oid;
   return gitObjectId('commit', Buffer.from(`tree ${validated.baselineTree}\nparent ${source.head.oid}\nauthor Pi delegate <delegate@localhost> 0 +0000\ncommitter Pi delegate <delegate@localhost> 0 +0000\n\nPi remote delegate source snapshot\n`));
 }

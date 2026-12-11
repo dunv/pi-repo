@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { exportSourceSnapshot } from '../source-transfer.mjs';
 
 export const executable = name => execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-export async function sourceFixture(fn) {
+export async function sourceFixture(fn, { sourcePolicy, prepareSource } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'delegate-transfer-')), repo = join(dir, 'source');
   const runtime = { git: executable('git'), home: dir, path: process.env.PATH };
   const git = (...args) => execFileSync(runtime.git, ['-C', repo, '-c', 'commit.gpgSign=false', '-c', 'user.name=Fixture', '-c', 'user.email=f@invalid', ...args], { encoding: 'utf8' });
@@ -33,7 +33,8 @@ export async function sourceFixture(fn) {
     const trap = join(dir, 'FILTER_RAN');
     git('config', 'filter.trap.clean', `touch ${trap}; cat`); git('config', 'filter.trap.smudge', `touch ${trap}; cat`);
     await writeFile(join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${trap}\n`, { mode: 0o700 });
-    const source = await exportSourceSnapshot(repo, runtime);
+    if (prepareSource) await prepareSource({ dir, repo, runtime, git });
+    const source = await exportSourceSnapshot(repo, runtime, sourcePolicy === undefined ? {} : { sourcePolicy });
     await fn({ dir, repo, runtime, git, source, ancestor, trap });
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

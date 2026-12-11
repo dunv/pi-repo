@@ -2,9 +2,11 @@
 import { constants } from 'node:fs';
 import { open, mkdir, lstat, realpath, readFile, writeFile, symlink, readdir } from 'node:fs/promises';
 import { join, dirname, isAbsolute } from 'node:path';
-import { runtimeFrom, digest, validateInput, workerBackend, initiatorLabel, save } from './core.mjs';
+import { runtimeFrom, digest, validateInput, workerBackend, initiatorLabel, save, verificationProfile } from './core.mjs';
 import { selectEnvironment } from './environments.mjs';
-import { validatePolicy } from './prepared.mjs';
+import { validatePolicy, sealedJSON } from './prepared.mjs';
+import { matchRemotePreparedTemplate, validateRemotePreparedTemplate } from './remote-check-prepared.mjs';
+import { inertSourcePolicy } from './inert-source-policy.mjs';
 import { repositoryIdentity } from './repository.mjs';
 import { currentExecutionHost } from './execution-host.mjs';
 import { loadWorkspace } from './workspace.mjs';
@@ -35,14 +37,17 @@ async function syncDirectory(path) {
   try { await fd.sync(); } finally { await fd.close(); }
 }
 async function newDirectory(path) { await mkdir(path, { mode: 0o700 }); await syncDirectory(dirname(path)); }
-function inputPlan(input, namespace) {
+function inputPlan(input, namespace, runtime) {
+  const checked = runtime.remoteExecutionProtocol === 4 && runtime.remoteCheckProtocol === 1 && input.plan?.environment === 'implementation-checked';
   if (!keys(input, ['task', 'nonce', 'expectedHost', 'source', 'plan', 'owner']) || !isUUID(input.task) || !isUUID(input.nonce) || !isUUID(namespace)
-    || !keys(input.plan, ['environment', 'backend', 'model', 'thinking', 'brief', 'checks'])
-    || !['source-review', 'implementation'].includes(input.plan.environment) || !Array.isArray(input.plan.checks) || input.plan.checks.length
+    || !keys(input.plan, ['environment', 'backend', 'model', 'thinking', 'brief', 'checks', ...(checked ? ['profile', 'repository', 'sourcePolicy'] : [])])
+    || !checked && !['source-review', 'implementation'].includes(input.plan.environment)
+    || !Array.isArray(input.plan.checks) || (checked ? !input.plan.checks.length : input.plan.checks.length)
     || typeof input.plan.brief !== 'string' || !validRemoteOwner(input.owner)) {
     throw new PreparationError('INVALID_INPUT');
   }
-  const plan = { ...input.plan, checks: [] }, owner = { ...input.owner };
+  const plan = structuredClone(input.plan), owner = { ...input.owner };
+  if (checked) plan.sourcePolicy = inertSourcePolicy(plan.sourcePolicy);
   validateInput({ ...plan, repo: '/source', namespace });
   return { plan, owner, task: input.task, nonce: input.nonce };
 }
@@ -79,7 +84,7 @@ async function materialize(rootPath, files, blobs) {
     await root.sync();
   } finally { await root.close(); }
 }
-async function importRepository(runtime, repo, source) {
+async function importRepository(runtime, repo, source, sourceOptions) {
   await newDirectory(repo);
   await transportGit(runtime, repo, ['init', '--quiet', '--template=', '--initial-branch=source', '.']);
   await transportGit(runtime, repo, ['config', '--local', 'core.hooksPath', '/dev/null']);
@@ -93,7 +98,7 @@ async function importRepository(runtime, repo, source) {
   await writeFile(join(repo, '.git', 'shallow'), source.snapshot.head.oid + '\n', { flag: 'wx', mode: 0o600 });
   for (const [id, bytes] of source.blobs) await writeObject(runtime, repo, 'blob', bytes, id);
   for (const files of [source.snapshot.head.files, source.snapshot.baseline]) {
-    for (const [id, bytes] of sourceTrees(files).objects) await writeObject(runtime, repo, 'tree', bytes, id);
+    for (const [id, bytes] of sourceTrees(files, sourceOptions).objects) await writeObject(runtime, repo, 'tree', bytes, id);
   }
   await writeObject(runtime, repo, 'commit', source.commit, source.snapshot.head.oid);
   let base = source.snapshot.head.oid;
@@ -126,8 +131,11 @@ async function syncTree(path) {
 }
 export async function prepareRemoteSource(runtimePath, input, { namespace, guard = () => {} } = {}) {
   try {
-    const bound = inputPlan(input, namespace), source = validateSourceSnapshot(input.source);
+    input = structuredClone(input);
     const runtime = await runtimeFrom(runtimePath), bytes = await readFile(runtimePath), host = await currentExecutionHost(runtime);
+    const bound = inputPlan(input, namespace, runtime);
+    const sourceOptions = bound.plan.environment === 'implementation-checked' ? { sourcePolicy: bound.plan.sourcePolicy } : {};
+    const source = validateSourceSnapshot(input.source, sourceOptions);
     if (!sameHost(input.expectedHost, host)) throw new PreparationError('HOST_MISMATCH');
     if (runtime.remotePreparationProtocol !== 1 || runtime.remoteAdmissionProtocol !== 1 || runtime.environmentProtocol !== 2
       || runtime.disposableProtocol !== 1 || runtime.containmentProtocol !== 1 || !runtime.workerSlice
@@ -137,7 +145,19 @@ export async function prepareRemoteSource(runtimePath, input, { namespace, guard
     await canonicalPrivate(runtime.remoteSourceRoot);
     await canonicalPrivate(runtime.state);
     const backend = workerBackend(bound.plan, runtime), execution = selectEnvironment(bound.plan, runtime);
-    await validatePolicy(execution);
+    const policy = await validatePolicy(execution), checked = execution.capabilities.checks;
+    const verification = checked ? verificationProfile(runtime.profiles[bound.plan.profile]) : undefined;
+    let approval;
+    if (checked) {
+      if (policy.operator !== 'nixos-remote-checked-v4') throw new PreparationError('UNAVAILABLE');
+      approval = matchRemotePreparedTemplate(await sealedJSON(verification.prepared), { executionHost: host, policySha256: execution.policy.sha256,
+        repository: bound.plan.repository, checks: bound.plan.checks, sourcePolicy: bound.plan.sourcePolicy });
+      const files = new Map(source.snapshot.baseline.map(file => [file.path, file]));
+      for (const input of approval.sourceInputs) {
+        const file = files.get(input.path);
+        if (!file || !['100644', '100755'].includes(file.mode) || digest(source.blobs.get(file.blob)) !== input.sha256) throw new PreparationError('UNAPPROVED_SOURCE');
+      }
+    }
     const label = initiatorLabel(bound.owner), repo = join(runtime.remoteSourceRoot, bound.task), worktrees = repo + '.worktrees';
     const directory = join(runtime.state, bound.task), worktree = join(worktrees, `delegate-${label}-${bound.task}`);
     const requestHash = preparationHash({ task: bound.task, nonce: bound.nonce, host, namespace, source: source.snapshot.fingerprint,
@@ -160,11 +180,14 @@ export async function prepareRemoteSource(runtimePath, input, { namespace, guard
           head: source.snapshot.head.oid, tree: source.baselineTree, recordedAt: now() };
         await preparationRecord(directory, PREP_INTENT, intent);
         await release(); // Task lock stays exclusive through import and marker.
-        const base = await importRepository(runtime, repo, source), repository = await repositoryIdentity(repo, runtime);
+        const base = await importRepository(runtime, repo, source, sourceOptions), repository = await repositoryIdentity(repo, runtime);
         const task = { version: 2, id: bound.task, owner: bound.owner, executionHost: host, namespace, repository, initiatorLabel: label,
           repo, base, sourceHead: source.snapshot.head.oid, sourceFingerprint: source.snapshot.fingerprint, sourceTree: source.baselineTree,
           branch: `delegate/${bound.task}`, worktree, directory, backend, route: null, model: bound.plan.model, thinking: bound.plan.thinking,
-          environment: execution.id, execution, checks: [], remotePreparation: 1 };
+          environment: execution.id, execution,
+          ...(checked ? { profile: bound.plan.profile, verification,
+            remoteCheck: { version: 1, repository: approval.repository, sourcePolicy: approval.sourcePolicy } } : {}),
+          checks: checked ? bound.plan.checks : [], remotePreparation: 1 };
         await save(join(directory, 'task.json'), task); await syncTask(task);
         await writeFile(join(directory, 'brief.md'), bound.plan.brief, { flag: 'wx', mode: 0o600 });
         await newDirectory(worktrees);
@@ -173,7 +196,16 @@ export async function prepareRemoteSource(runtimePath, input, { namespace, guard
         await materialize(worktree, source.snapshot.baseline, source.blobs);
         // Read back all raw bytes/modes under the same export bounds. Do not
         // bypass the public validator's incomplete-preparation fence.
-        await verifySourceBaseline(worktree, runtime, source, base);
+        // An empty inert directory is structural private state, not a Git source
+        // entry. Create it before sealing so the checked namespace can bind it RO
+        // even when ALL approved files are absent (no writable missing marker).
+        if (bound.plan.sourcePolicy?.inertAgentFiles.length) {
+          try { await mkdir(join(worktree, '.agents'), { mode: 0o700 }); }
+          catch (error) { if (error.code !== 'EEXIST') throw error; }
+        }
+        await verifySourceBaseline(worktree, runtime, source, base, sourceOptions);
+        if (checked) await validateRemotePreparedTemplate(verification.prepared, { executionHost: host, policySha256: execution.policy.sha256,
+          repository: task.remoteCheck.repository, checks: task.checks, sourcePolicy: task.remoteCheck.sourcePolicy, source: worktree });
         if ((await transportGit(runtime, worktree, ['symbolic-ref', '--short', 'HEAD'])).toString('utf8').trim() !== task.branch
           || (await transportGit(runtime, worktree, ['status', '--porcelain', '--untracked-files=all'])).length) throw new Error('Imported source changed');
         if (digest(await readFile(runtimePath)) !== intent.runtime.sha256) throw new Error('Runtime changed during preparation');

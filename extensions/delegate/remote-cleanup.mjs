@@ -106,7 +106,8 @@ function validateRevision(plan, context, req) {
   if (candidate.attempt !== req.attempt || candidate.previousNonce !== task.nonce || candidate.taskHash !== admissionPlanHash(task)
     || !sameHost(candidate.host, task.executionHost)) fail();
   const preparation = validateRemoteRevisionEvidence(proof.preparation, candidate);
-  if (!preparation.complete || preparation.directory !== join(task.directory, 'revisions', candidate.attempt) || !same(preparation.intent.runtime, seal)) fail();
+  if (!preparation.complete || preparation.directory !== join(task.directory, 'revisions', candidate.attempt) || !same(preparation.intent.runtime, seal)
+    || preparation.plan.checkedInitialResult !== undefined || Object.hasOwn(preparation, 'predecessor')) fail();
   const admission = validateRevisionAdmissionRecords(candidate, preparation, proof.admission);
   if (!admission?.complete || admission.claim.nonce !== req.expectedNonce || admission.intent.namespace !== task.namespace
     || !same(admission.intent.runtime, seal) || !same(admission.intent.argv, [runtime.launcher, seal.path, task.id, candidate.attempt])) fail();
@@ -186,7 +187,7 @@ async function inventories(context, target, expected, partial) {
   if (!partial && expected && !same(trees, expected)) fail();
   return trees;
 }
-async function privateRepository(task, runtime, result) {
+async function privateRepository(task, runtime, result, sourceOptions = {}) {
   const registrations = (await transportGit(runtime, task.repo, ['worktree', 'list', '--porcelain', '-z'])).toString('utf8').split('\0\0').filter(Boolean).map(r => r.split('\0'));
   if (registrations.length !== 2 || !registrations.some(r => r[0] === `worktree ${task.repo}` && r.includes('branch refs/heads/source'))
     || !registrations.some(r => r[0] === `worktree ${task.worktree}` && r.includes(`branch refs/heads/${task.branch}`))
@@ -194,7 +195,7 @@ async function privateRepository(task, runtime, result) {
   const refs = (await transportGit(runtime, task.repo, ['for-each-ref', '--format=%(refname) %(objectname)'])).toString('utf8').trim().split('\n').sort();
   if (!same(refs, [`refs/heads/${task.branch} ${result.source.head.oid}`, `refs/heads/source ${task.sourceHead}`].sort())) fail();
   if ((await readdir(task.repo + '.worktrees')).length !== 1 || dirname(task.worktree) !== task.repo + '.worktrees') fail();
-  await verifyCleanSourceHead(task.repo, runtime, task.sourceHead);
+  await verifyCleanSourceHead(task.repo, runtime, task.sourceHead, sourceOptions);
 }
 async function closingRecord(plan, context, req) {
   const value = await optional(join(plan.task.directory, context.control.closing));
@@ -311,6 +312,9 @@ async function cleanup(runtimePath, input, { observe, guard = () => {}, sessionF
       removed: Object.values(target), localMirrorCleanup: false, archived: false };
   });
 }
+// Storage/registration verification only, shared by the separate checked API.
+// This grants no task/result/cleanup authority and performs no deletion.
+export { privateRepository as verifyPrivateCleanupRepository };
 export const inspectRemoteCleanup = (runtimePath, input, options) => inspectCleanup(runtimePath, input, options, false);
 export const cleanupRemoteWorkspace = (runtimePath, input, options) => cleanup(runtimePath, input, options, false);
 export const inspectRemoteRevisionCleanup = (runtimePath, input, options) => inspectCleanup(runtimePath, input, options, true);

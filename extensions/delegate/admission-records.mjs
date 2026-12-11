@@ -7,6 +7,7 @@ import { privateJSON, digest, git } from './core.mjs';
 import { repositoryIdentity } from './repository.mjs';
 import { assertPreparationReady } from './preparation-records.mjs';
 import { verifyCleanSourceHead } from './source-transfer.mjs';
+import { taskSourceOptions } from './inert-source-lifecycle.mjs';
 import { assertNoRemoteRevision } from './remote-revision-records.mjs';
 import { keys, isUUID, sameHost } from './host-protocol.mjs';
 
@@ -185,5 +186,5 @@ export async function assertAdmissionLaunch(task, runtimePath, runtime, attempt)
     throw new Error('One-shot admission launch binding changed; no execution or fallback');
   }
   await assertRegisteredAdmissionWorktree(task, runtime);
-  if (task.remotePreparation === 1) await verifyCleanSourceHead(task.worktree, runtime, task.base);
+  if (task.remotePreparation === 1) await verifyCleanSourceHead(task.worktree, runtime, task.base, taskSourceOptions(task));
 }

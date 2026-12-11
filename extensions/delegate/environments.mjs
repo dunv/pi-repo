@@ -20,7 +20,9 @@ export function environments(runtime) {
   // Explicit capability NARROWING only: no dummy checked profile/approval for a
   // source-review-only or no-check v2 operator. Unnarrowed v1/v2 still require all 3.
   const narrowed = runtime.environmentPurposes !== undefined;
-  if (narrowed && (version !== 2 || !['["source-review"]', '["source-review","implementation"]'].includes(JSON.stringify(runtime.environmentPurposes)))) throw new Error('Only explicit v2 source-review or no-check purpose narrowing is supported');
+  const checkedPurposes = version === 2 && runtime.remoteExecutionProtocol === 4 && runtime.remoteCheckProtocol === 1
+    && JSON.stringify(runtime.environmentPurposes) === '["source-review","implementation","implementation-checked"]';
+  if (narrowed && (version !== 2 || !checkedPurposes && !['["source-review"]', '["source-review","implementation"]'].includes(JSON.stringify(runtime.environmentPurposes)))) throw new Error('Only explicit v2 source-review, no-check or separately opted-in checked purposes are supported');
   const names = narrowed ? [...runtime.environmentPurposes] : Object.keys(shapes);
   if (![1, 2].includes(version) || !keys(runtime.environments, names)) throw new Error('Environment contract requires a supported version and its exact named environments');
   return names.map(id => {

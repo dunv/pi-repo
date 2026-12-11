@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { executable } from './source-transfer-fixture.mjs';
 import { verifyCleanSourceHead, exportSourceSnapshot } from '../source-transfer.mjs';
-import { captureCleanupTree, removeCleanupTree, validateCleanupTree, CLEANUP_LIMITS } from '../cleanup-tree.mjs';
+import { captureCleanupTree, removeCleanupTree, validateCleanupTree, CLEANUP_LIMITS, CHECKED_OUTPUT_BYTES } from '../cleanup-tree.mjs';
 
 async function fixture(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'remote-cleanup-tree-')), root = join(dir, 'root');
@@ -62,6 +62,35 @@ test('unchanged private HEAD verification does not double-count a large imported
   assert.deepEqual(await readFile(join(f.root, '.git', 'index')), index);
   await assert.rejects(exportSourceSnapshot(f.root, runtime)); // public transport limits are unchanged
   await writeFile(join(f.root, 'file-0'), 'changed'); await assert.rejects(verifyCleanSourceHead(f.root, runtime, head));
+}));
+
+test('checked output budget is explicit, scratch-prefix-only and independent of unchanged ordinary/count limits', () => fixture(async f => {
+  await mkdir(join(f.root, 'build-output')); await writeFile(join(f.root, 'build-output', 'artifact'), 'small');
+  const tree = await captureCleanupTree(f.root, { checkedOutput: true });
+  const output = tree.entries.find(entry => entry.path === 'build-output/artifact');
+  output.size = CHECKED_OUTPUT_BYTES;
+  validateCleanupTree(tree, { checkedOutput: true });
+  assert.throws(() => validateCleanupTree(tree)); // legacy path unchanged
+  output.size++;
+  assert.throws(() => validateCleanupTree(tree, { checkedOutput: true }));
+  output.size = CLEANUP_LIMITS.bytes + 1; output.path = 'build-output-lookalike';
+  tree.entries = tree.entries.filter(entry => entry.kind !== 'directory' || entry.path !== 'build-output');
+  tree.entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  assert.throws(() => validateCleanupTree(tree, { checkedOutput: true }));
+  const original = await captureCleanupTree(f.root, { checkedOutput: true });
+  assert.throws(() => validateCleanupTree(original, { checkedOutput: true, budget: { entries: CLEANUP_LIMITS.entries, bytes: 0 } }));
+  const shared = { entries: 0, bytes: CLEANUP_LIMITS.bytes };
+  assert.throws(() => validateCleanupTree(original, { checkedOutput: true, budget: shared })); // nested/file still ordinary
+  // Real bounded streaming capture/removal above the legacy ceiling, without
+  // allocating GiBs of memory or changing public source/result limits.
+  const file = await open(join(f.root, 'build-output', 'artifact'), 'r+');
+  try { await file.truncate(CLEANUP_LIMITS.bytes + 1); } finally { await file.close(); }
+  await assert.rejects(captureCleanupTree(f.root));
+  const large = await captureCleanupTree(f.root, { checkedOutput: true });
+  await captureCleanupTree(f.root, { checkedOutput: true, expected: large });
+  await assert.rejects(removeCleanupTree(f.root, large));
+  await removeCleanupTree(f.root, large, { checkedOutput: true });
+  await assert.rejects(lstat(f.root), { code: 'ENOENT' });
 }));
 
 test('missing subsets and owner-restored original directories support explicit continuation; root identity never migrates', () => fixture(async f => {

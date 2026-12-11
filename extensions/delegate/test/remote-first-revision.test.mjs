@@ -12,6 +12,8 @@ import { dispatchControllerCollection } from '../controller-intent.mjs';
 import { handleRemoteReviewInput, loadRemoteReviewContext } from '../remote-review-host.mjs';
 import { digest } from '../core.mjs';
 import { remoteReviewSender } from '../remote-review-client.mjs';
+import { withTaskLock } from '../lock.mjs';
+import { observeControllerLock } from './controller-lock-fixture.mjs';
 
 const fixture = fn => reviewFixture(fn, { protocol: 3 });
 async function initial(f) {
@@ -130,9 +132,48 @@ test('collection without the explicit initial review handoff cannot start a foll
 test('concurrent first follow-ups admit exactly one candidate, never choose a newer directory', () => fixture(async f => {
   const first = await initial(f);
   const results = await Promise.allSettled([reviseRemoteReview(first.input, f.options), reviseRemoteReview(first.input, f.options)]);
-  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1, JSON.stringify({
+    results: results.map(r => r.status === 'fulfilled' ? { status: r.status, attempt: r.value.attempt } : { status: r.status, error: r.reason.message }),
+    operations: (await f.frames()).map(frame => frame.operation), rows: JSON.parse(await readFile(f.rowsPath)),
+  }));
   assert.equal((await f.frames()).filter(frame => frame.operation === 'revision-admit').length, 1);
   assert.equal(JSON.parse(await readFile(f.rowsPath)).length, 2);
+}));
+
+test('a concurrent controller reader after candidate creation delays FIRST dispatch without stranding or replacing the candidate', () => fixture(async f => {
+  // Install before INITIAL freezes the controller configuration; arming below
+  // observes only FIRST's exclusive task acquisition after candidate creation.
+  const observer = await observeControllerLock(f.dir, f.options.runtime.flock, null);
+  f.options.runtime.flock = observer.path;
+  const release = Promise.withResolvers(), entered = Promise.withResolvers(), ready = Promise.withResolvers();
+  let reader, revision, created;
+  try {
+    const first = await initial(f);
+    revision = reviseRemoteReview(first.input, f.options, { onIntent: async intent => {
+      created = intent;
+      reader = withTaskLock({ ...f.options.runtime, state: f.options.controllerRoot }, first.task.id, true, async () => { entered.resolve(); await release.promise; });
+      await entered.promise;
+      await observer.arm(); ready.resolve();
+    } });
+    revision.catch(ready.reject);
+    await ready.promise;
+    const attempted = await observer.attempted;
+    assert.equal(attempted.lock, join(f.options.controllerRoot, '.locks', first.task.id));
+    assert.deepEqual(attempted.args, ['--exclusive', '3']);
+    // No remote mutation was sent while the reader still held the task lock.
+    assert.equal((await f.frames()).filter(frame => frame.operation === 'revision-prepare' || frame.operation === 'revision-admit').length, 0);
+    release.resolve(); await reader;
+    const next = await revision, state = await inspectRemoteReview(first.input.task, f.options);
+    assert.equal(next.attempt, created.attempt); assert.equal(next.nonce, created.nonce);
+    assert.equal(state.controller.firstRevision.preparationDispatch, 'ACKNOWLEDGED');
+    assert.equal(state.controller.firstRevision.admissionDispatch, 'ACKNOWLEDGED');
+    for (const operation of ['revision-prepare', 'revision-admit']) assert.equal((await f.frames()).filter(frame => frame.operation === operation).length, 1);
+    assert.equal(JSON.parse(await readFile(f.rowsPath)).length, 2);
+    await assert.rejects(reviseRemoteReview(first.input, f.options), /one FIRST/);
+  } finally {
+    release.resolve(); observer.close();
+    await Promise.allSettled([reader, revision].filter(Boolean));
+  }
 }));
 
 for (const operation of ['revision-prepare', 'revision-admit', 'revision-collect', 'revision-remote-cleanup']) {

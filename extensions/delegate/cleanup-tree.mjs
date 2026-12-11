@@ -8,6 +8,15 @@ import { TextDecoder } from 'node:util';
 import { keys } from './host-protocol.mjs';
 
 export const CLEANUP_LIMITS = Object.freeze({ entries: 100000, bytes: 256 * 1024 * 1024, metadata: 64 * 1024 * 1024, depth: 96 });
+// Opt-in ONLY for the checked task's scratch root. Other roots, nested lookalike
+// paths and legacy consumers keep the unchanged 256 MiB budget.
+export const CHECKED_OUTPUT_BYTES = 16 * 1024 * 1024 * 1024;
+function accountBytes(budget, size, path, checkedOutput) {
+  const output = checkedOutput === true && path.startsWith('build-output/');
+  const key = output ? 'outputBytes' : 'bytes', limit = output ? CHECKED_OUTPUT_BYTES : CLEANUP_LIMITS.bytes;
+  budget[key] = (budget[key] ?? 0) + size;
+  if (!Number.isSafeInteger(budget[key]) || budget[key] > limit) fail();
+}
 const fail = () => { throw new Error('Remote cleanup tree changed or unsafe; retain remaining data'); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const identity = st => ({ device: Number(st.dev), inode: Number(st.ino) });
@@ -17,15 +26,17 @@ function pathName(path) {
   if (typeof path !== 'string' || !path || Buffer.byteLength(path) > 4096 || Buffer.from(path).toString('utf8') !== path || /[\\\x00-\x1f\x7f]/.test(path)
     || path.split('/').length > CLEANUP_LIMITS.depth || path.split('/').some(p => !p || p === '.' || p === '..')) fail();
 }
-export function validateCleanupTree(tree) {
+export function validateCleanupTree(tree, { checkedOutput = false, budget = { entries: 0, bytes: 0 } } = {}) {
   if (!keys(tree, ['identity', 'entries']) || !validCleanupIdentity(tree.identity) || !Array.isArray(tree.entries) || tree.entries.length > CLEANUP_LIMITS.entries) fail();
-  const paths = new Map(); let previous = '', size = 0;
+  budget.entries += tree.entries.length;
+  if (budget.entries > CLEANUP_LIMITS.entries) fail();
+  const paths = new Map(); let previous = '';
   for (const e of tree.entries) {
     if (!keys(e, ['path', 'kind', 'device', 'inode', 'mode', 'size', 'sha256']) || !validCleanupIdentity({ device: e.device, inode: e.inode })
       || !['directory', 'file', 'symlink'].includes(e.kind) || !Number.isSafeInteger(e.mode) || e.mode < 0 || e.mode > 0o777
-      || !Number.isSafeInteger(e.size) || e.size < 0 || (size += e.size) > CLEANUP_LIMITS.bytes
+      || !Number.isSafeInteger(e.size) || e.size < 0
       || (e.kind === 'directory' ? e.size !== 0 || e.sha256 !== null : typeof e.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(e.sha256))) fail();
-    pathName(e.path);
+    pathName(e.path); accountBytes(budget, e.size, e.path, checkedOutput);
     if (previous && Buffer.compare(Buffer.from(previous), Buffer.from(e.path)) >= 0) fail();
     const parent = e.path.split('/').slice(0, -1).join('/');
     if (parent && paths.get(parent)?.kind !== 'directory') fail();
@@ -48,14 +59,15 @@ async function names(fd, budget, skip = []) {
   }
   return result.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
 }
-async function entry(parent, name, path, device, budget, expected) {
+async function entry(parent, name, path, device, budget, expected, checkedOutput) {
   pathName(path);
   const location = `/proc/self/fd/${parent.fd}/${name}`, st = await lstat(location, { bigint: true });
   if (st.uid !== BigInt(process.getuid()) || st.dev !== BigInt(device) || st.mode & 0o7000n) fail();
   const kind = st.isDirectory() && !st.isSymbolicLink() ? 'directory' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'symlink' : null;
   if (!kind || (kind !== 'directory' && st.nlink !== 1n)) fail();
   const value = { path, kind, device: Number(st.dev), inode: Number(st.ino), mode: Number(st.mode & 0o777n), size: kind === 'directory' ? 0 : Number(st.size), sha256: null };
-  if (!Number.isSafeInteger(value.size) || (budget.bytes += value.size) > CLEANUP_LIMITS.bytes) fail();
+  if (!Number.isSafeInteger(value.size) || value.size < 0) fail();
+  accountBytes(budget, value.size, path, checkedOutput);
   if (expected && (!expected.has(path) || !equivalent({ ...value, sha256: expected.get(path).sha256 }, expected.get(path)))) fail();
   if (kind === 'file') {
     const fd = await open(location, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -86,15 +98,15 @@ async function rootAt(path, expected, allowMissing) {
     return fd;
   } catch (error) { await fd.close(); throw error; }
 }
-export async function captureCleanupTree(path, { skipRoot = [], expected = null, allowMissing = false, budget = { entries: 0, bytes: 0 } } = {}) {
-  const expectedPaths = expected ? validateCleanupTree(expected) : null, root = await rootAt(path, expected, allowMissing);
+export async function captureCleanupTree(path, { skipRoot = [], expected = null, allowMissing = false, budget = { entries: 0, bytes: 0 }, checkedOutput = false } = {}) {
+  const expectedPaths = expected ? validateCleanupTree(expected, { checkedOutput }) : null, root = await rootAt(path, expected, allowMissing);
   if (!root) return null;
   try {
     const rootIdentity = identity(await root.stat()), entries = [];
     const walk = async (parent, prefix = '') => {
       for (const name of await names(parent, budget, prefix ? [] : skipRoot)) {
         if (!prefix && skipRoot.includes(name)) continue;
-        const item = await entry(parent, name, prefix + name, rootIdentity.device, budget, expectedPaths); entries.push(item);
+        const item = await entry(parent, name, prefix + name, rootIdentity.device, budget, expectedPaths, checkedOutput); entries.push(item);
         if (item.kind === 'directory') {
           const fd = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
           try { if (!same(identity(await fd.stat()), { device: item.device, inode: item.inode })) fail(); await walk(fd, item.path + '/'); }
@@ -107,15 +119,15 @@ export async function captureCleanupTree(path, { skipRoot = [], expected = null,
     return { identity: rootIdentity, entries: entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))) };
   } finally { await root.close(); }
 }
-export async function removeCleanupTree(path, tree, { skipRoot = [], keepRoot = false } = {}) {
-  const expected = validateCleanupTree(tree), root = await rootAt(path, tree, true);
+export async function removeCleanupTree(path, tree, { skipRoot = [], keepRoot = false, checkedOutput = false } = {}) {
+  const expected = validateCleanupTree(tree, { checkedOutput }), root = await rootAt(path, tree, true);
   if (!root) return;
   try {
     const budget = { entries: 0, bytes: 0 };
     const remove = async (parent, prefix = '') => {
       for (const name of await names(parent, budget, prefix ? [] : skipRoot)) {
         if (!prefix && skipRoot.includes(name)) continue;
-        const item = await entry(parent, name, prefix + name, tree.identity.device, budget, expected);
+        const item = await entry(parent, name, prefix + name, tree.identity.device, budget, expected, checkedOutput);
         const location = `/proc/self/fd/${parent.fd}/${name}`;
         if (item.kind === 'directory') {
           const fd = await open(location, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
